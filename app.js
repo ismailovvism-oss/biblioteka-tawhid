@@ -832,6 +832,8 @@ function renderChapter() {
     stream.appendChild(singlePage ? articleEnd() : chapterEndNav());
     const отклик = singlePage ? articleReact() : null;   // «Полезно» — после .art-end: по её низу считается доля
     if (отклик) stream.appendChild(отклик);
+    const вопрос = singlePage ? articleAsk() : null;
+    if (вопрос) stream.appendChild(вопрос);
     const дальше = singlePage ? articleNext() : null;
     if (дальше) stream.appendChild(дальше);
   }
@@ -7290,6 +7292,44 @@ function articleReact() {
   return box;
 }
 
+/* «Задать вопрос автору» — личные сообщения канала «Таухид» в Telegram (t.me/<канал>?direct,
+   core.telegram.org/api/links → Monoforum links). Оттуда вопрос сам попадает в «Ответы»
+   (~/projects/work/otvety, TG_КАНАЛЫ). Аккаунт не нужен, бэкенд тоже: это обычная ссылка.
+   Вписать готовый текст в такую ссылку Telegram не даёт (параметра text у неё нет), поэтому по
+   нажатию кладём в буфер название и адрес записи — читатель вставит их в начало вопроса,
+   и будет видно, о чём он спрашивает. Ссылка открывается сама, даже если буфер недоступен. */
+const ASK_CHANNEL = 'tewhiid';
+
+function articleAsk() {
+  const e = bookEntry;
+  if (!e || e.private || e.local || e.draft) return null;
+  const box = document.createElement('section');
+  box.className = 'art-react art-ask';
+  const q = document.createElement('span');
+  q.className = 'art-react-q';
+  q.textContent = 'Остался вопрос?';
+  const a = document.createElement('a');
+  a.className = 'react-btn';
+  a.href = 'https://t.me/' + ASK_CHANNEL + '?direct';
+  a.target = '_blank';
+  a.rel = 'noopener';
+  icoLabel(a, 'help', 'Задать вопрос автору');
+  const note = document.createElement('p');
+  note.className = 'art-ask-note';
+  note.textContent = 'Откроется Telegram — личные сообщения канала «Таухид». Ссылка на эту '
+    + (isBrief(e) ? 'запись' : 'статью') + ' скопируется: вставьте её в вопрос.';
+  a.addEventListener('click', () => {
+    const title = entryLabel(e);
+    const url = location.origin + location.pathname + '?book=' + encodeURIComponent(e.id);
+    const text = 'Вопрос по ' + (isBrief(e) ? 'ответу' : 'статье') + ' «' + title + '»\n' + url + '\n\n';
+    try {
+      if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+    } catch { /* буфер недоступен — ссылка всё равно откроется */ }
+  });
+  box.append(q, a, note);
+  return box;
+}
+
 /* Устройство хозяина в счёт не идёт. Вошёл и стоит в списке тех, кому видна статистика, —
    значит, это он: запоминаем раз и навсегда (stat.me). Галочка в окне «Статистика» может
    вернуть устройство в счёт (stat.me = false) — тогда решение его, и здесь не трогаем. */
@@ -7355,14 +7395,7 @@ async function renderSiteStats() {
     источники[r.source] = (источники[r.source] || 0) + Number(r.opens || 0);
     поЗаписям.set(r.book_id, z);
   }
-  if (!итог.opens && !итог.useful) {
-    const p = document.createElement('p');
-    p.className = 'stat-note';
-    p.textContent = statDays ? 'За этот срок открытий не было.' : 'Пока ни одного открытия: счётчик включился недавно.';
-    body.appendChild(p);
-    return;
-  }
-  // четыре главных числа
+  // четыре главных числа — всегда, и с нулями: так видно, где появятся открытия и «Полезно»
   const tiles = document.createElement('div');
   tiles.className = 'ss-tiles';
   for (const [k, подпись] of [['opens', 'открытий'], ['readers', 'читателей'], ['finished', 'дочитали'], ['useful', '«Полезно»']]) {
@@ -7374,6 +7407,20 @@ async function renderSiteStats() {
     tiles.appendChild(t);
   }
   body.appendChild(tiles);
+  // своё устройство в счёт не идёт — иначе хозяин ищет в цифрах свои же нажатия
+  if (stat.me === true) {
+    const p = document.createElement('p');
+    p.className = 'stat-note';
+    p.textContent = 'Ваши открытия и «Полезно» с этого устройства сюда не попадают (галочка внизу окна).';
+    body.appendChild(p);
+  }
+  if (!итог.opens && !итог.useful) {
+    const p = document.createElement('p');
+    p.className = 'stat-note';
+    p.textContent = statDays ? 'За этот срок читатели ещё ничего не открывали.' : 'Читатели пока ничего не открывали: счётчик включился недавно.';
+    body.appendChild(p);
+    return;
+  }
 
   // по дням — столбики открытий
   if (Array.isArray(days) && days.length > 1) {
@@ -7452,6 +7499,7 @@ $('#ss-me').addEventListener('change', e => {
   stat.me = e.target.checked;
   statSave();
   toast(stat.me ? 'Это устройство не считается' : 'Открытия с этого устройства снова считаются');
+  renderSiteStats();   // пояснение над цифрами зависит от галочки
 });
 
 /* ===== старт ===== */

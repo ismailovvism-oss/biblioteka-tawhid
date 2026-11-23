@@ -2373,6 +2373,10 @@ body.toc-ready #chapter-title:not(:empty)::after { content: ' ▾'; color: var(-
 .react-btn.on .ico { fill: currentColor; }
 .react-btn:active { transform: scale(0.96); }
 .react-btn[disabled] { opacity: 0.6; cursor: default; }
+a.react-btn { text-decoration: none; }
+/* «Задать вопрос автору» — сразу под «Полезно» (23.11.2026) */
+.art-react + .art-ask { margin-top: -0.6rem; }
+.art-ask-note { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 0.8rem; text-align: center; }
 @media (prefers-reduced-motion: reduce) { .react-btn:active { transform: none; } }
 
 /* «Сколько читают» — окно хозяина */
