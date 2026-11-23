@@ -6337,9 +6337,10 @@ function applyShelfUrl(params, изИстории = false) {
   settings.shelfFacets = facets;
   shelfQuery = (params.get('q') || '').trim().slice(0, 200);
   shelfStatus = SHELF_READ.includes(params.get('read')) ? params.get('read') : 'all';
-  const вид = shelfKind();
-  shelfLen = вид === 'article' && SHELF_LEN.includes(params.get('len')) ? params.get('len') : 'any';
-  shelfForm = вид === 'article' && SHELF_FORM.includes(params.get('form')) ? params.get('form') : 'any';
+  // по самому адресу, не по shelfKind(): каталог мог ещё не загрузиться, и статей «нет»
+  const статьи = shelfType === 'article';
+  shelfLen = статьи && SHELF_LEN.includes(params.get('len')) ? params.get('len') : 'any';
+  shelfForm = статьи && SHELF_FORM.includes(params.get('form')) ? params.get('form') : 'any';
   saveSettings();
   return true;
 }
