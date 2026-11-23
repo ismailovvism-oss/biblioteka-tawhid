@@ -27,7 +27,6 @@ const DEFAULTS = {
                           можем, и редкие механические сдвиги там встречаются. Данные
                           при этом остаются дословными — снятие только при показе. */
   shelfCat: [],        // выбранный путь в дереве категорий ([] = корень)
-  shelfKind: 'book',   // вкладка полки: book (книги) | article (статьи)
   shelfFacets: {},     // активные фасеты: { langs:[], authors:[], era:[], tags:[] }
   last: {},            // bookId → { chapter, sector, page, ts }
   readDays: [],        // ['YYYY-MM-DD', …] — дни, когда что-то читали
@@ -5358,14 +5357,23 @@ const KINDS = [
   { id: 'book', tab: 'Книги', all: 'Все книги', gen: 'книг', ico: 'library' },
   { id: 'article', tab: 'Статьи', all: 'Все статьи', gen: 'статей', ico: 'article' },
 ];
-const kindMeta = id => KINDS.find(k => k.id === id) || KINDS[0];
-// вкладка полки: сохранённая, но только если записи такого типа вообще есть
+const KIND_ALL = { id: 'all', all: 'Все темы', gen: 'записей' };
+const kindMeta = id => (id === 'all' ? KIND_ALL : KINDS.find(k => k.id === id) || KINDS[0]);
+/* Тип записи на полке — отбор, а не вкладка (2026-11-23, sw v94). Слова хозяина (15.11):
+   «главное темы, навигация, группировка по темам, а не по статьям и книгам… может, статья
+   есть по теме, а он в книгах, или наоборот». Поэтому по умолчанию на полке всё вместе по
+   темам (`all`), а «Книги» и «Статьи» — чипы в ряду отбора: выбрал — видишь только их и в
+   их прежнем виде (обложки на полке или лента). Как и прочие чипы, отбор живёт до
+   перезагрузки, а не в settings: иначе пришедший позже застрял бы в «Книгах» и не знал
+   почему. Ссылку с отбором несёт адрес (`?tab=books|articles`, SPEC 5.9). */
+let shelfType = 'all';
 function shelfKind() {
-  const есть = k => library.some(e => kindOf(e) === k);
-  const хочу = settings.shelfKind === 'article' ? 'article' : 'book';
-  const другая = хочу === 'book' ? 'article' : 'book';
-  return есть(хочу) || !есть(другая) ? хочу : другая;
+  if (shelfType !== 'book' && shelfType !== 'article') return 'all';
+  return library.some(e => kindOf(e) === shelfType) ? shelfType : 'all';
 }
+const ofType = (e, вид = shelfKind()) => вид === 'all' || kindOf(e) === вид;
+// типы записей, которые в библиотеке вообще есть: из одного типа выбирать нечего
+const shelfTypes = () => KINDS.filter(k => library.some(e => kindOf(e) === k.id));
 
 /* Время чтения — по числу слов основного текста (`counts.words` в реестре, его считает
    tools/gen-meta.js). 200 слов в минуту: текст плотный, с цитатами и терминами, быстрее
@@ -5540,9 +5548,9 @@ function renderTree() {
   for (const n of taxNodes) { const p = catPathNames(n.id); if (p.length === cat.length && p.every((s, i) => s === cat[i])) { selId = n.id; break; } }
   const activeIds = new Set(selId ? catChain(selId).map(n => n.id) : []);
   const collapsed = new Set(Array.isArray(settings.treeCollapsed) ? settings.treeCollapsed : []);
-  // дерево общее для книг и статей, а счёт — по открытой вкладке: иначе «· 3» ведёт к одной записи
+  // счёт — по выбранному типу: иначе при отборе «Книги» «· 3» вело бы к одной книге
   const вид = shelfKind();
-  const свои = library.filter(e => kindOf(e) === вид);
+  const свои = library.filter(e => ofType(e, вид));
   const countUnder = node => {
     const np = catPathNames(node.id);
     return свои.filter(e => { const p = bookCatPath(e); return np.every((s, i) => p[i] === s); }).length;
@@ -5601,7 +5609,7 @@ function renderFilterSheet() {
   const facets = (settings.shelfFacets && typeof settings.shelfFacets === 'object') ? settings.shelfFacets : (settings.shelfFacets = {});
   const cat = Array.isArray(settings.shelfCat) ? settings.shelfCat : [];
   const вид = shelfKind();
-  const underCat = library.filter(e => kindOf(e) === вид && entryInCat(e, cat));
+  const underCat = library.filter(e => ofType(e, вид) && entryInCat(e, cat));
   let any = false;
   for (const f of FACETS) {
     /* Считаем значения по книгам, прошедшим ВСЕ ОСТАЛЬНЫЕ группы фасетов, а не по
@@ -5648,19 +5656,21 @@ function renderFilterSheet() {
 let shelfQuery = '';   /* намеренно НЕ в settings: сохранённый между запусками фильтр
                           при следующем запуске выглядит как «библиотека опустела» */
 const SHELF_SORTS = [
-  { id: 'new', label: 'сначала новые', only: 'article' },   // по дате публикации — она есть у статей
+  { id: 'new', label: 'сначала новые', only: ['article', 'all'] },   // по дате публикации — она есть у статей
   { id: 'manual', label: 'как в реестре' },
   { id: 'title', label: 'по названию' },
   { id: 'author', label: 'по автору' },
   { id: 'recent', label: 'сначала читаемые' },
 ];
-/* Порядок у книг и у статей свой и помнится порознь. Книги по умолчанию стоят как в
-   реестре — это авторская расстановка. Статьи — лентой, свежие сверху: их пишут одну за
-   другой, и читателю, который возвращается, нужна новая, а не первая по реестру. */
-const sortsFor = вид => SHELF_SORTS.filter(s => !s.only || s.only === вид);
-const sortKey = вид => (вид === 'article' ? 'shelfSortArticles' : 'shelfSort');
+/* Порядок у общей полки, у книг и у статей свой и помнится порознь. Книги по умолчанию
+   стоят как в реестре — это авторская расстановка. Статьи — лентой, свежие сверху: их пишут
+   одну за другой, и читателю, который возвращается, нужна новая, а не первая по реестру.
+   Общая полка — тоже «сначала новые»: внутри темы свежие статьи сверху, книги (даты у них
+   нет) следом в порядке реестра. */
+const sortsFor = вид => SHELF_SORTS.filter(s => !s.only || s.only.includes(вид));
+const sortKey = вид => (вид === 'article' ? 'shelfSortArticles' : вид === 'all' ? 'shelfSortAll' : 'shelfSort');
 const shelfSort = (вид = shelfKind()) =>
-  sortsFor(вид).some(s => s.id === settings[sortKey(вид)]) ? settings[sortKey(вид)] : (вид === 'article' ? 'new' : 'manual');
+  sortsFor(вид).some(s => s.id === settings[sortKey(вид)]) ? settings[sortKey(вид)] : (вид === 'book' ? 'manual' : 'new');
 
 /* Строка, по которой ищем: название на всех языках, авторы, теги, жанр, путь раздела.
    Нормализуем тем же foldChar, что и поиск по тексту, — значит арабское название
@@ -5865,7 +5875,6 @@ let shelfStatus = 'all';   // all | none | reading | done
 let shelfLen = 'any';      // any | short | long — только у статей
 let shelfForm = 'any';     // any | brief | full — только у статей: краткие ответы или исследования
 const LEN_SHORT = 15, LEN_LONG = 30;   // минуты чтения
-let shelfChipsOf = null;   // вкладка, на которой выбраны чипы: на другой они не действуют
 const lenIs = (e, id) => { const мин = minutesOf(e); return мин != null && (id === 'short' ? мин <= LEN_SHORT : мин >= LEN_LONG); };
 const statusOk = e => shelfStatus === 'all' || readState(e) === shelfStatus;
 const lenOk = e => shelfLen === 'any' || lenIs(e, shelfLen);
@@ -5959,10 +5968,14 @@ function pinnedBlock(закреп) {
   return box;
 }
 
-function articleItem(e) {
+/* Карточка ленты. `смешано` — общая полка, где книги и статьи стоят вперемешку: тогда в
+   подписи назван тип («Книга · 37 глав», «Статья · 39 мин»), а у книги ещё и автор —
+   статьи пишет один автор библиотеки, книги — разные. */
+function articleItem(e, смешано = false) {
+  const книга = kindOf(e) === 'book';
   const card = document.createElement('button');
   card.type = 'button';
-  card.className = 'art-card';
+  card.className = 'art-card' + (книга ? ' is-book' : '');
   const thumb = document.createElement('span');
   thumb.className = 'art-thumb';
   coverInto(thumb, e, '');
@@ -5979,6 +5992,14 @@ function articleItem(e) {
     title.append(' ', новое);
   }
   main.appendChild(title);
+  const авторы = книга && Array.isArray(e.authors) ? e.authors.filter(Boolean).join(', ') : '';
+  if (авторы) {
+    const a = document.createElement('span');
+    a.className = 'art-author';
+    a.dir = 'auto';
+    a.textContent = авторы;
+    main.appendChild(a);
+  }
   const аннотация = plainOf(e.description);
   if (аннотация) {
     const d = document.createElement('span');
@@ -5989,6 +6010,13 @@ function articleItem(e) {
 
   const meta = document.createElement('span');
   meta.className = 'art-meta';
+  if (смешано && !isBrief(e)) {
+    // тип — первым словом: на общей полке это главное, что отличает запись от соседней
+    const t = document.createElement('span');
+    t.className = 'kind-tag';
+    t.textContent = книга ? 'Книга' : 'Статья';
+    meta.appendChild(t);
+  }
   if (isBrief(e)) meta.appendChild(briefTag());
   if (e.razbor) {                     // есть «Ясный разбор» (SPEC 3.4h): сведения кладёт gen-meta.js
     const t = document.createElement('span');
@@ -5998,7 +6026,9 @@ function articleItem(e) {
     meta.appendChild(t);
   }
   const path = bookCatPath(e);
-  const биты = [seriesLabel(e), path.length ? path[path.length - 1] : '', readTime(e), entryDate(e)].filter(Boolean);
+  const глав = книга && e.counts && e.counts.chapters;
+  const объём = книга ? (глав ? `${глав} ${plural(глав, 'глава', 'главы', 'глав')}` : '') : readTime(e);
+  const биты = [seriesLabel(e), path.length ? path[path.length - 1] : '', объём, entryDate(e)].filter(Boolean);
   if (биты.length) { const t = document.createElement('span'); t.textContent = биты.join(' · '); meta.appendChild(t); }
   // начатая и дочитанная статья — как «стр. N» на обложке начатой книги
   const состояние = readState(e);
@@ -6076,10 +6106,11 @@ function renderBookList(shown, view, host, минимум = 0) {
   if (shelfObserver) { shelfObserver.disconnect(); shelfObserver = null; }
   if (shelfOnScroll) { window.removeEventListener('scroll', shelfOnScroll); shelfOnScroll = null; }
 
-  // feed — лента статей; три остальных вида — книжные
-  const make = view === 'feed' ? articleItem : view === 'spines' ? spineItem : view === 'list' ? listItem : coverItem;
+  // feed — лента статей; mixed — та же лента, но с книгами (общая полка); три остальных — книжные
+  const make = view === 'mixed' ? e => articleItem(e, true) : view === 'feed' ? e => articleItem(e)
+    : view === 'spines' ? spineItem : view === 'list' ? listItem : coverItem;
   const box = document.createElement('div');
-  box.className = view === 'feed' ? 'artfeed' : view === 'spines' ? 'spineshelf' : view === 'list' ? 'booklist' : 'shelf';
+  box.className = view === 'feed' || view === 'mixed' ? 'artfeed' : view === 'spines' ? 'spineshelf' : view === 'list' ? 'booklist' : 'shelf';
   host.appendChild(box);
 
   const sentinel = document.createElement('div');
@@ -6141,16 +6172,120 @@ function renderBookList(shown, view, host, минимум = 0) {
   pump(Math.max(SHELF_CHUNK, Math.min(минимум, SHELF_RESTORE_MAX)));
 }
 
+/* ===== общая полка: записи по темам (2026-11-23, sw v94) =====
+   Макет, одобренный хозяином 15.11: заголовок темы, справа «всё по теме», под ним книги и
+   статьи этой темы вперемешку. Тема — узел дерева на уровень ниже выбранного раздела: на
+   корне — «Акъида», «Фикх и усуль»…, внутри «Фикха» — его подразделы; записи, стоящие в
+   самом выбранном разделе, — первой группой под его именем. В группе — до MIX_GROUP_MAX
+   записей: «всё по теме» выбирает тему, и там она раскрыта целиком. Группа одна (лист
+   дерева) или идёт поиск — группы не нужны: плоский список порциями, как раньше.
+   Порядок групп — как в taxonomy.json (авторская расстановка), без раздела — в конце. */
+const MIX_GROUP_MAX = 4;
+/* Какие записи темы показать в её группе. Первые по порядку — но тип, который в теме есть,
+   не должен пропасть: у книг нет даты, при «сначала новые» они всегда в конце, и четыре
+   свежие статьи заслоняли бы книгу по той же теме. Тогда последнее место отдаём первой
+   записи недостающего типа; порядок внутри группы остаётся порядком списка. */
+function mixPick(записи) {
+  if (записи.length <= MIX_GROUP_MAX) return записи;
+  const взяли = записи.slice(0, MIX_GROUP_MAX);
+  for (const k of KINDS) {
+    if (взяли.some(e => kindOf(e) === k.id)) continue;
+    const первая = записи.find(e => kindOf(e) === k.id);
+    if (!первая) continue;
+    // заменяем последнюю запись того типа, которого взято больше всего
+    const много = KINDS.map(t => t.id).sort((a, b) => взяли.filter(e => kindOf(e) === b).length - взяли.filter(e => kindOf(e) === a).length)[0];
+    let i = взяли.length - 1;
+    while (i >= 0 && kindOf(взяли[i]) !== много) i--;
+    if (i >= 0) взяли.splice(i, 1);
+    взяли.push(первая);
+  }
+  const место = new Map(записи.map((e, i) => [e, i]));
+  return взяли.sort((a, b) => место.get(a) - место.get(b));
+}
+function renderMixed(shown, host, минимум = 0) {
+  const cat = Array.isArray(settings.shelfCat) ? settings.shelfCat : [];
+  // ключ группы: 'n:<тема>' — подраздел; 'self' — записи в самом выбранном разделе; 'none' — без раздела
+  const группы = new Map();
+  for (const e of shown) {
+    const p = bookCatPath(e);
+    let ключ, имя, путь;
+    if (p.length > cat.length) { имя = p[cat.length]; путь = [...cat, имя]; ключ = 'n:' + имя; }
+    else if (cat.length) { имя = cat[cat.length - 1]; путь = cat.slice(); ключ = 'self'; }
+    else { имя = 'Без раздела'; путь = null; ключ = 'none'; }
+    const г = группы.get(ключ) || группы.set(ключ, { имя, путь, записи: [] }).get(ключ);
+    г.записи.push(e);
+  }
+  if (shelfQuery || группы.size < 2) { renderBookList(shown, 'mixed', host, минимум); return; }
+
+  // досыпка порциями здесь не нужна (в каждой группе не больше MIX_GROUP_MAX) — гасим прежнюю
+  if (shelfObserver) { shelfObserver.disconnect(); shelfObserver = null; }
+  if (shelfOnScroll) { window.removeEventListener('scroll', shelfOnScroll); shelfOnScroll = null; }
+
+  // порядок тем — как в taxonomy.json; сам раздел — первым, «без раздела» — последним
+  const порядок = new Map();
+  taxNodes.forEach((n, i) => { if (!порядок.has(n.name)) порядок.set(n.name, i); });
+  const вес = ([ключ, г]) => (ключ === 'self' ? -1 : ключ === 'none' ? 1e9 : порядок.has(г.имя) ? порядок.get(г.имя) : 1e8);
+  const ряд = [...группы].sort((a, b) => вес(a) - вес(b) || cmpRu(a[1].имя, b[1].имя));
+
+  let нарисовано = 0;
+  for (const [ключ, { имя, путь, записи }] of ряд) {
+    const sec = document.createElement('section');
+    sec.className = 'mix-group';
+    const head = document.createElement('div');
+    head.className = 'mix-head';
+    const h = document.createElement('h2');
+    h.className = 'mix-title';
+    h.textContent = имя;
+    const n = document.createElement('span');
+    n.className = 'chip-n';
+    n.textContent = записи.length;
+    h.appendChild(n);
+    head.appendChild(h);
+    // «всё по теме» — когда тема шире своей группы: что-то не показано или у неё есть подтемы
+    const глубже = путь && записи.some(e => bookCatPath(e).length > путь.length);
+    if (ключ.startsWith('n:') && (записи.length > MIX_GROUP_MAX || глубже)) {
+      const all = document.createElement('button');
+      all.type = 'button';
+      all.className = 'mix-all';
+      all.textContent = 'всё по теме ›';   // сколько всего — уже в заголовке темы
+      all.addEventListener('click', () => { settings.shelfCat = путь; saveSettings(); renderLibrary(); });
+      head.appendChild(all);
+    }
+    sec.appendChild(head);
+    const box = document.createElement('div');
+    box.className = 'artfeed';
+    const видно = mixPick(записи);
+    for (const e of видно) box.appendChild(articleItem(e, true));
+    нарисовано += видно.length;
+    sec.appendChild(box);
+    // у группы самого раздела и «без раздела» перейти глубже некуда — остальное раскрываем на месте
+    if (!ключ.startsWith('n:') && записи.length > видно.length) {
+      const ещё = document.createElement('button');
+      ещё.type = 'button';
+      ещё.className = 'mix-more';
+      ещё.textContent = `Показать ещё ${записи.length - видно.length}`;
+      ещё.addEventListener('click', () => {
+        box.innerHTML = '';
+        for (const e of записи) box.appendChild(articleItem(e, true));
+        ещё.remove();
+      });
+      sec.appendChild(ещё);
+    }
+    host.appendChild(sec);
+  }
+  shelfDrawn = нарисовано;
+}
+
 /* ===== адрес полки: вкладка, раздел и отбор — в адресной строке (SPEC 5.9) =====
    ?tab=articles&cat=fiqh-ibadat&read=none&tags=намаз&q=фатиха
    Зачем: ссылку на «Фикх, непрочитанное» можно сохранить в закладки или отправить, и она
    откроет тот же список. Раньше у полки был один адрес на всё.
    Правила:
-   — пишем в адрес только то, что отличается от обычного: «Книги» без отбора — чистый адрес;
+   — пишем в адрес только то, что отличается от обычного: общая полка без отбора — чистый адрес;
    — есть хоть один параметр полки — адрес задаёт её целиком, а чего в нём нет, то обычное
-     (вкладка «Книги», без раздела и отбора). Иначе ссылка «Фикх» открылась бы у другого
+     (общая полка, без раздела и отбора). Иначе ссылка «Фикх» открылась бы у другого
      человека с его фильтрами;
-   — чистый адрес при запуске — «полка, какой её оставили» (вкладка, раздел и фильтры лежат
+   — чистый адрес при запуске — «полка, какой её оставили» (раздел и фильтры лежат
      в settings; адрес запуска у установленной читалки всегда чистый). А на шаге по истории
      чистый адрес — «полка без отбора»: адрес каждой записи истории держим в актуальном виде
      (writeShelfUrl), и чистым он остаётся, только если отбора на ней не было;
@@ -6178,16 +6313,16 @@ function shelfUrl() {
   if (shelfForm !== 'any') p.set('form', shelfForm);
   for (const [key, vals] of facetsCanon()) for (const v of vals) p.append(key, v);
   if (shelfQuery) p.set('q', shelfQuery);
-  // вкладку называем, когда она не «Книги» или когда в адресе уже есть отбор: ссылка
-  // должна открывать тот же список, а не тот же отбор на чужой вкладке
+  // тип называем, только когда выбран отбор «Книги» или «Статьи»: общая полка — без tab
   const s = p.toString();
-  const tab = вид !== 'book' || s ? 'tab=' + (вид === 'article' ? 'articles' : 'books') : '';
+  const tab = вид === 'all' ? '' : 'tab=' + (вид === 'article' ? 'articles' : 'books');
   return location.pathname + (tab || s ? '?' + [tab, s].filter(Boolean).join('&') : '');
 }
 // состояние полки из адреса; false — адрес чистый, и полка остаётся какой была (запуск)
 function applyShelfUrl(params, изИстории = false) {
   if (!изИстории && !shelfParams().some(k => params.has(k))) return false;
-  settings.shelfKind = params.get('tab') === 'articles' ? 'article' : 'book';
+  // старые ссылки (до общей полки) с ?tab= открываются тем же списком — теперь как отбор
+  shelfType = params.get('tab') === 'articles' ? 'article' : params.get('tab') === 'books' ? 'book' : 'all';
   const cat = params.get('cat');
   const свой = Array.isArray(settings.shelfCat) ? settings.shelfCat : [];
   if (cat && taxById.has(cat)) settings.shelfCat = catPathNames(cat);
@@ -6205,7 +6340,6 @@ function applyShelfUrl(params, изИстории = false) {
   const вид = shelfKind();
   shelfLen = вид === 'article' && SHELF_LEN.includes(params.get('len')) ? params.get('len') : 'any';
   shelfForm = вид === 'article' && SHELF_FORM.includes(params.get('form')) ? params.get('form') : 'any';
-  shelfChipsOf = вид;   // чипы пришли из адреса для этой вкладки — renderLibrary их не сбросит
   saveSettings();
   return true;
 }
@@ -6278,48 +6412,26 @@ function renderLibrary(opts = {}) {
   // ── классификатор: дерево категорий + фасеты (по полям записи index.json) ──
   const cat = Array.isArray(settings.shelfCat) ? settings.shelfCat : (settings.shelfCat = []);
   const facets = (settings.shelfFacets && typeof settings.shelfFacets === 'object') ? settings.shelfFacets : (settings.shelfFacets = {});
-  /* Вкладки «Книги / Статьи» — тип записи. Рубрикатор, фильтры и поиск общие, вкладка
-     только отбирает, что показывать и в каком виде. Библиотека из записей одного типа
-     (например, чья-то копия без статей) вкладок не получает: выбирать не из чего. */
+  /* Тип записи — не вкладка, а отбор в ряду чипов (см. shelfType): по умолчанию на полке всё
+     вместе по темам. Отбор «Статьи» снимают — снимаются и чипы, которые есть только у статей. */
   const вид = shelfKind();
-  /* Чипы — про список одной вкладки. На другую попадают не только её кнопкой: подсказка
-     «Во вкладке … — N», возврат из записи другого типа. Отбор, пришедший следом, показал бы
-     там пустой список рядом с найденным. */
-  if (shelfChipsOf !== вид) { shelfStatus = 'all'; shelfLen = 'any'; shelfForm = 'any'; shelfChipsOf = вид; }
-  const типы = KINDS.filter(k => library.some(e => kindOf(e) === k.id));
-  if (типы.length > 1) {
-    const tabs = document.createElement('div');
-    tabs.className = 'kind-tabs';
-    tabs.setAttribute('role', 'tablist');
-    for (const k of типы) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'kind-tab' + (k.id === вид ? ' active' : '');
-      b.setAttribute('role', 'tab');
-      b.setAttribute('aria-selected', String(k.id === вид));
-      b.append(svgIco(k.ico), k.tab);
-      const n = document.createElement('span');
-      n.className = 'kind-n';
-      n.textContent = library.filter(e => kindOf(e) === k.id && entryInCat(e, cat)).length;
-      b.appendChild(n);
-      b.addEventListener('click', () => {
-        if (k.id === вид) return;
-        settings.shelfKind = k.id; saveSettings(); renderLibrary();
-      });
-      tabs.appendChild(b);
-    }
-    stream.appendChild(tabs);
-  }
+  if (вид !== 'article') { shelfLen = 'any'; shelfForm = 'any'; }
+  const типы = shelfTypes();
 
   /* Разделы чипами — для узкого экрана, где дерево разделов спрятано в меню (на широком оно
      стоит колонкой слева, и чипы скрыты стилем). Только верхний уровень и только разделы,
      где в этой вкладке что-то есть; глубже — по-прежнему через дерево. */
   const корни = taxNodes.filter(n => !n.parent)
-    .map(n => ({ n, сколько: library.filter(e => kindOf(e) === вид && bookCatPath(e)[0] === n.name).length }))
+    .map(n => ({ n, сколько: library.filter(e => ofType(e, вид) && bookCatPath(e)[0] === n.name).length }))
     .filter(x => x.сколько);
   if (корни.length > 1) {
     const sec = document.createElement('div');
     sec.className = 'sec-chips';
+    // «Все темы» первым: по макету тема — главный выбор на полке, и снять его должно быть чем
+    sec.appendChild(chipEl(kindMeta(вид).all, !cat.length, () => {
+      if (!cat.length) return;
+      settings.shelfCat = []; saveSettings(); renderLibrary();
+    }, library.filter(e => ofType(e, вид)).length));
     for (const { n, сколько } of корни) {
       const тут = cat[0] === n.name;              // выбран этот раздел или что-то в его глубине
       const ровно = тут && cat.length === 1;
@@ -6353,7 +6465,8 @@ function renderLibrary(opts = {}) {
   panel.appendChild(crumbs);
 
   // записи открытой вкладки в текущей ветке дерева
-  const underCat = library.filter(e => kindOf(e) === вид && entryInCat(e, cat));
+  const underCatAll = library.filter(e => entryInCat(e, cat));   // все типы — для чипов «Книги» и «Статьи»
+  const underCat = underCatAll.filter(e => ofType(e, вид));
 
   // навигация по подкатегориям — в боковом дереве (#cat-tree); фасеты — в нижней
   // панели фильтров (#filter-sheet). На основном экране остаётся только крошка.
@@ -6361,7 +6474,7 @@ function renderLibrary(opts = {}) {
 
   // переключатель видов (запоминается в settings.shelfView) — только у книг; статьи всегда лентой
   const bookView = ['covers', 'spines', 'list'].includes(settings.shelfView) ? settings.shelfView : (settings.shelfView = 'covers');
-  const view = вид === 'article' ? 'feed' : bookView;
+  const view = вид === 'article' ? 'feed' : вид === 'book' ? bookView : 'mixed';
 
   /* Панель полки: поиск, порядок, виды, счётчик. Строится ОДИН раз, а при вводе
      перерисовывается только список — иначе поле поиска пересоздавалось бы на каждой
@@ -6433,7 +6546,7 @@ function renderLibrary(opts = {}) {
 
   const sort = document.createElement('select');
   sort.className = 'shelf-sort';
-  sort.setAttribute('aria-label', вид === 'article' ? 'Порядок статей' : 'Порядок книг');
+  sort.setAttribute('aria-label', вид === 'article' ? 'Порядок статей' : вид === 'book' ? 'Порядок книг' : 'Порядок записей');
   for (const s of sortsFor(вид)) {
     const o = document.createElement('option');
     o.value = s.id; o.textContent = s.label;
@@ -6463,7 +6576,7 @@ function renderLibrary(opts = {}) {
   const count = document.createElement('span');
   count.className = 'shelf-count';
 
-  if (вид === 'article') sw.hidden = true;   // у ленты статей вид один
+  if (вид !== 'book') sw.hidden = true;   // обложки, корешки, список — только у книг; лента одна
   bar.append(поиск, sort, sw, filt, count);
   stream.appendChild(bar);
   updateFilterBadge();
@@ -6478,28 +6591,28 @@ function renderLibrary(opts = {}) {
 
   const paint = (минимум = 0) => {
     // всё, кроме чипов: раздел, фильтры, запрос — от этого списка считаются и числа на чипах
-    const основа = underCat.filter(e => entryMatchesFacets(e, facets) && entryMatchesQuery(e, shelfQuery));
-    drawChips(основа);
+    const основаВсе = underCatAll.filter(e => entryMatchesFacets(e, facets) && entryMatchesQuery(e, shelfQuery));
+    const основа = основаВсе.filter(e => ofType(e, вид));
+    drawChips(основа, основаВсе);
     const shown = sortShelf(основа.filter(entryMatchesChips), shelfSort(вид));
     // «показано из скольких» — иначе непонятно, фильтр отсёк или книг столько и есть
     count.textContent = shown.length === underCat.length
       ? `${underCat.length}`
       : `${shown.length} / ${underCat.length}`;
     body.innerHTML = '';
-    /* Запрос ищет в открытой вкладке, а нужное может лежать в соседней: искали статью,
-       стоя в «Книгах». Молча показать «ничего не нашлось» — значит соврать: говорим,
-       сколько нашлось там, и ведём туда с тем же запросом. */
-    if (shelfQuery) for (const k of типы) {
-      if (k.id === вид) continue;
-      const там = library.filter(e => kindOf(e) === k.id && entryInCat(e, cat)
-        && entryMatchesFacets(e, facets) && entryMatchesQuery(e, shelfQuery)).length;
-      if (!там) continue;
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'shelf-other';
-      b.textContent = `Во вкладке «${k.tab}» по этому запросу — ${там} ›`;
-      b.addEventListener('click', () => { settings.shelfKind = k.id; saveSettings(); renderLibrary(); });
-      body.appendChild(b);
+    /* Запрос ищет в выбранном типе, а нужное может быть другого: искали статью, стоя в отборе
+       «Книги». Молча показать «ничего не нашлось» — значит соврать: говорим, сколько нашлось
+       среди остальных, и снимаем отбор по типу одним касанием, с тем же запросом. */
+    if (shelfQuery && вид !== 'all') {
+      const там = основаВсе.filter(e => !ofType(e, вид)).length;
+      if (там) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'shelf-other';
+        b.textContent = `Ещё ${там} ${вид === 'book' ? 'среди статей' : 'среди книг'} по этому запросу ›`;
+        b.addEventListener('click', () => { shelfType = 'all'; renderLibrary(); });
+        body.appendChild(b);
+      }
     }
     /* Поле на полке ищет по названиям, авторам и темам — ответ мгновенный. А нужное слово
        могло быть в самом тексте: тот же запрос в одно касание уходит в общий поиск. Над
@@ -6526,7 +6639,9 @@ function renderLibrary(opts = {}) {
       body.appendChild(m);
       if (вТексте) body.appendChild(вТексте);
     } else {
-      renderBookList(shown, view, body, typeof минимум === 'number' ? минимум : 0);
+      const м = typeof минимум === 'number' ? минимум : 0;
+      if (view === 'mixed') renderMixed(shown, body, м);
+      else renderBookList(shown, view, body, м);
     }
     writeShelfUrlSoon();   // запрос и чипы меняют только список — адрес обновляем здесь же
   };
@@ -6543,10 +6658,19 @@ function renderLibrary(opts = {}) {
      считается по тому же списку, что и сам список (раздел, фильтры, запрос), с учётом
      соседней группы чипов и без своей — как счётчики в панели фильтров. Поэтому ряд
      перерисовывается вместе со списком (зовёт paint). */
-  const drawChips = основа => {
+  const drawChips = (основа, основаВсе = основа) => {
     const фокус = chipsRow.contains(document.activeElement) ? document.activeElement : null;
     chipsRow.innerHTML = '';
     const есть = [];
+    /* «Книги» и «Статьи» — первыми: это бывшие вкладки. Число — по всем типам с учётом
+       состояния чтения (длина и форма есть только у статей и при смене типа сбрасываются). */
+    if (типы.length > 1) {
+      const поТипу = основаВсе.filter(statusOk);
+      for (const k of типы) {
+        const n = поТипу.filter(e => kindOf(e) === k.id).length;
+        if ((n && n < поТипу.length) || вид === k.id) есть.push({ что: 'kind', id: k.id, имя: k.tab, n });
+      }
+    }
     // у каждой группы свой счёт: по соседним группам, без своей
     const поДлине = основа.filter(e => lenOk(e) && formOk(e));
     const поСостоянию = основа.filter(e => statusOk(e) && formOk(e));
@@ -6572,12 +6696,16 @@ function renderLibrary(opts = {}) {
       return;
     }
     chipsRow.appendChild(filt);
-    chipsRow.appendChild(chipEl('Все', shelfStatus === 'all' && shelfLen === 'any' && shelfForm === 'any', () => {
-      shelfStatus = 'all'; shelfLen = 'any'; shelfForm = 'any'; paint();
+    chipsRow.appendChild(chipEl('Все', вид === 'all' && shelfStatus === 'all' && shelfLen === 'any' && shelfForm === 'any', () => {
+      shelfStatus = 'all'; shelfLen = 'any'; shelfForm = 'any';
+      // тип меняет вид списка (обложки, лента, по темам) — тут нужна полка целиком, не только список
+      if (вид !== 'all') { shelfType = 'all'; renderLibrary(); } else paint();
     }));
     for (const ч of есть) {
-      const активен = ч.что === 'status' ? shelfStatus === ч.id : ч.что === 'form' ? shelfForm === ч.id : shelfLen === ч.id;
+      const активен = ч.что === 'kind' ? вид === ч.id
+        : ч.что === 'status' ? shelfStatus === ч.id : ч.что === 'form' ? shelfForm === ч.id : shelfLen === ч.id;
       chipsRow.appendChild(chipEl(ч.имя, активен, () => {
+        if (ч.что === 'kind') { shelfType = активен ? 'all' : ч.id; renderLibrary(); return; }
         // повторное нажатие снимает отбор — отдельной кнопки «сбросить» не нужно
         if (ч.что === 'status') shelfStatus = активен ? 'all' : ч.id;
         else if (ч.что === 'form') shelfForm = активен ? 'any' : ч.id;
@@ -6678,7 +6806,7 @@ async function renderBookInfo(entry) {
   const back = document.createElement('button');
   back.type = 'button';
   back.className = 'bookinfo-back';
-  back.textContent = '← ' + kindMeta(kindOf(entry)).all;
+  back.textContent = '← Библиотека';   // полка общая: вернуться — к ней, а не к «Всем книгам»
   back.addEventListener('click', () => { navPush(location.pathname); renderLibrary(); });
   stream.appendChild(back);
 
@@ -6847,8 +6975,6 @@ async function openBook(entry, opts = {}) {
   /* Статья читается одной страницей. Комикс (`view: comic`) листается кадрами по главам —
      этот режим сильнее: статья-комикс остаётся комиксом. */
   singlePage = kindOf(entry) === 'article' && book.view !== 'comic';
-  // «домой» из записи ведёт на вкладку её типа: прочитал статью — вернулся к статьям
-  if (settings.shelfKind !== kindOf(entry)) { settings.shelfKind = kindOf(entry); saveSettings(); }
   if (!['both', ...book.languages, ...(book.languages.length > 1 ? book.languages.map(l => 'quiz:' + l) : [])].includes(settings.visibility)) settings.visibility = 'both';
   ensureFontDefaults();
   applyFonts();
