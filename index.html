@@ -2,6 +2,42 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<script>
+/* Переезд с зеркала GitHub на tawhiid.com (30.11.2026, слово хозяина: «Давай перенаправление
+   сделаем»). Читалка одна, адресов было два; главный — tawhiid.com/kutub, зеркало
+   ismailovvism-oss.github.io/biblioteka-tawhid осталось с июля и теперь только переводит.
+   Тот же путь, запрос и хвост (#…) — старые ссылки из постов и писем ведут на ту же запись,
+   а токены входа из старого письма (#access_token=…) донесутся и войдут на tawhiid.com.
+   Пометки, место чтения и настройки живут в localStorage, а у каждого адреса он свой: без
+   переноса читатель потерял бы всё, что накопил на зеркале. Поэтому кладём их в
+   хвост адреса (#perenos=…, base64url от JSON) — tawhiid.com сливает их со своими (acceptMove
+   в app.js). Вход (chitalka:auth) не переносим: ключи входа по адресам не возим, войти на
+   tawhiid.com — одно письмо. Слишком большой перенос (больше ~900 КБ) адрес не вынесет —
+   тогда не уводим вовсе: зеркало остаётся рабочим, данные целы. Код — ES5: старые браузеры
+   должны уйти отсюда, даже если саму читалку не поймут. */
+(function () {
+  if (!/\.github\.io$/.test(location.hostname)) return;
+  var корень = '/biblioteka-tawhid/';
+  var путь = location.pathname.indexOf(корень) === 0 ? location.pathname.slice(корень.length) : '';
+  var куда = 'https://tawhiid.com/kutub/' + путь + location.search;
+  var хвост = location.hash.replace(/^#/, '');
+  try {
+    var s = localStorage.getItem('chitalka:settings'), st = localStorage.getItem('chitalka:stat');
+    /* Переносим при КАЖДОМ заходе, а не однажды: на tawhiid.com может первым запуститься
+       сохранённая воркером старая читалка (без acceptMove) — она перенос не поймёт и потеряет.
+       Повтор безопасен: слияние не затирает более свежее. chitalka:pereehal — только отметка. */
+    if (s || st) {
+      var json = JSON.stringify({ v: 1, settings: s ? JSON.parse(s) : null, stat: st ? JSON.parse(st) : null });
+      var bin = unescape(encodeURIComponent(json));   // UTF-8 побайтно — то, что ест btoa
+      var b64 = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      if (b64.length > 900000) return;
+      хвост = (хвост ? хвост + '&' : '') + 'perenos=' + b64;
+      localStorage.setItem('chitalka:pereehal', String(Date.now()));
+    }
+  } catch (e) { /* хранилище недоступно — уходим без переноса */ }
+  location.replace(куда + (хвост ? '#' + хвост : ''));
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#b07a2c">

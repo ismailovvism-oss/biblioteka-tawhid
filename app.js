@@ -8808,7 +8808,85 @@ async function bookAccessBlock(entry) {
    возвращал страницу туда, где она была до открытия панели, — поверх нашей прокрутки. */
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
+/* Перенос с зеркала GitHub (30.11.2026): зеркало уводит сюда и кладёт в хвост адреса
+   #perenos=<base64url от { v, settings, stat }> — см. скрипт в начале index.html. Сливаем со
+   своим, ничего не затирая: человек мог читать и здесь, и там.
+   — место чтения (`last`) — по каждой записи берём более свежее (`ts`);
+   — пометки — объединение по `id`, при совпадении — более поздняя правка (`edited` или `ts`);
+   — сборники — объединение по `id`, при совпадении — более свежий (`ts`); дни чтения — объединение;
+   — прочие настройки (тема, шрифты…) — только если здесь своих ещё не было;
+   — счётчик (`chitalka:stat`) — объединение: запись, уже открытая там, здесь не «новый читатель».
+   Остальные параметры хвоста (#access_token=… из старого письма) оставляем — их снимет
+   consumeAuthCallback. Сломанный перенос молча пропускаем: чтение важнее. */
+function acceptMove() {
+  const h = location.hash.replace(/^#/, '');
+  if (!/(^|&)perenos=/.test(h)) return;
+  const p = new URLSearchParams(h);
+  const raw = p.get('perenos') || '';
+  p.delete('perenos');
+  const rest = p.toString();
+  history.replaceState(history.state, '', location.pathname + location.search + (rest ? '#' + rest : ''));
+  let data;
+  try {
+    const bin = atob(raw.replace(/-/g, '+').replace(/_/g, '/'));
+    data = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))));
+  } catch { return; }
+  if (!data || typeof data !== 'object') return;
+  const там = data.settings && typeof data.settings === 'object' ? data.settings : null;
+  let своиБыли = false;
+  try { своиБыли = localStorage.getItem(SETTINGS_KEY) != null; } catch { /* приватный режим */ }
+  let пометок = 0;
+  if (там) {
+    if (!своиБыли) {
+      Object.assign(settings, там);
+      settings.gloss = Object.assign({}, DEFAULTS.gloss, settings.gloss || {});
+    } else {
+      const свежее = (a, b) => ((b && b.ts) || 0) > ((a && a.ts) || 0) ? b : a;
+      const last = Object.assign({}, settings.last);
+      for (const [id, l] of Object.entries(там.last || {})) last[id] = last[id] ? свежее(last[id], l) : l;
+      settings.last = last;
+      const marks = Object.assign({}, settings.marks);
+      for (const [id, список] of Object.entries(там.marks || {})) {
+        if (!Array.isArray(список)) continue;
+        const свои = Array.isArray(marks[id]) ? marks[id].slice() : [];
+        for (const m of список) {
+          if (!m || !m.id) continue;
+          const i = свои.findIndex(x => x && x.id === m.id);
+          const когда = x => (x.edited || x.ts || 0);
+          if (i < 0) свои.push(m);
+          else if (когда(m) > когда(свои[i])) свои[i] = m;
+        }
+        marks[id] = свои;
+      }
+      settings.marks = marks;
+      const сборники = Array.isArray(settings.collections) ? settings.collections.slice() : [];
+      for (const c of Array.isArray(там.collections) ? там.collections : []) {
+        if (!c || !c.id) continue;
+        const i = сборники.findIndex(x => x && x.id === c.id);
+        if (i < 0) сборники.push(c); else сборники[i] = свежее(сборники[i], c);
+      }
+      settings.collections = сборники;
+      settings.readDays = [...new Set([...(settings.readDays || []), ...(там.readDays || [])])].sort();
+    }
+    пометок = Object.values(там.marks || {}).reduce((n, a) => n + (Array.isArray(a) ? a.length : 0), 0);
+    saveSettings();
+  }
+  const ст = data.stat && typeof data.stat === 'object' ? data.stat : null;
+  if (ст) {
+    for (const k of ['seen', 'done', 'open']) stat[k] = Object.assign({}, ст[k], stat[k]);
+    for (const [id, v] of Object.entries(ст.useful || {})) stat.useful[id] = Math.max(stat.useful[id] || 0, Number(v) || 0);
+    if (stat.me == null && typeof ст.me === 'boolean') stat.me = ст.me;
+    statSave();
+  }
+  const начато = там ? Object.keys(там.last || {}).length : 0;
+  if (начато || пометок) {
+    setTimeout(() => toast('Библиотека переехала на tawhiid.com — место чтения'
+      + (пометок ? ' и пометки' : '') + ' перенесены с прежнего адреса.'), 1200);
+  }
+}
+
 async function init() {
+  try { acceptMove(); } catch { /* перенос не должен мешать старту */ }
   migrateMarks();   // старые закладки/выделения → единые пометки (одноразово)
   // незаписанные вопросы автору, оставшиеся от закрытой вкладки или ухода на вход
   for (const [bid, list] of Object.entries(settings.marks || {})) {
