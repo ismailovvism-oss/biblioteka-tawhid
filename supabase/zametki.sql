@@ -40,6 +40,12 @@ create or replace function public.is_owner_editor()
 returns boolean language sql stable security definer set search_path = '' as $$
   select exists (select 1 from public.note_editors e where e.user_id = auth.uid() and e.book_id = '*')
 $$;
+-- заблокирован ли читатель. security definer: список видит только хозяин, а проверять его
+-- политике заметок нужно и для редактора одной книги
+create or replace function public.is_note_blocked(p_user uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.note_blocked b where b.user_id = p_user)
+$$;
 -- ответить можно только на отправленную автору, не удалённую заметку
 create or replace function public.mark_is_shared(p_user uuid, p_book text, p_mark text)
 returns boolean language sql stable security definer set search_path = '' as $$
@@ -141,8 +147,7 @@ create policy note_blocked_editors on public.note_blocked
 drop policy if exists user_marks_read on public.user_marks;
 create policy user_marks_read on public.user_marks for select using (
   user_id = auth.uid()
-  or (shared and not deleted and public.is_note_editor(book_id)
-      and not exists (select 1 from public.note_blocked b where b.user_id = user_marks.user_id))
+  or (shared and not deleted and public.is_note_editor(book_id) and not public.is_note_blocked(user_id))
 );
 
 drop policy if exists mark_reviews_read on public.mark_reviews;
@@ -271,9 +276,9 @@ end $$;
 revoke all on function public.marks_push(jsonb) from public, anon, authenticated;
 grant execute on function public.marks_push(jsonb) to authenticated;
 revoke all on function public.is_note_editor(text), public.is_any_note_editor(), public.is_owner_editor(),
-              public.mark_is_shared(uuid, text, text) from public, anon;
+              public.mark_is_shared(uuid, text, text), public.is_note_blocked(uuid) from public, anon;
 grant execute on function public.is_note_editor(text), public.is_any_note_editor(), public.is_owner_editor(),
-              public.mark_is_shared(uuid, text, text) to authenticated;
+              public.mark_is_shared(uuid, text, text), public.is_note_blocked(uuid) to authenticated;
 
 -- ── Хозяин — редактор всех книг ──────────────────────────────────────────────
 -- Тот же, кто видит статистику (stat_admins). «Самого первого аккаунта» здесь нет намеренно:

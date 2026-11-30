@@ -2312,10 +2312,11 @@ function openMarkEditor(mid, { focusNote = false, bookOf = bookId } = {}) {
 
 /* Вопрос ко всей статье, закрытый без текста, — не пометка: убираем молча. Зовётся при
    «Сохранить» с пустым полем и при любом закрытии окна (Esc, «назад», тап мимо). */
-function dropEmptyAsk() {
+function dropEmptyAsk(force = false) {
   if (!editingMark) return;
   const m = findMark(editingMark.id, editingMark.book);
   if (!m || !m.whole || (m.note || '').trim()) return;
+  if (!force && (m.shared || replyOf(editingMark.book, m.id))) return;   // уже отправленный — только по «Сохранить» с подтверждением
   const list = settings.marks[editingMark.book] || [];
   const i = list.indexOf(m);
   if (i >= 0) list.splice(i, 1);
@@ -2346,7 +2347,10 @@ function saveMarkEditor(keepOpen) {
   const m = findMark(editingMark.id, editingMark.book);
   if (!m) return;
   m.note = $('#mark-note').value.trim();
-  if (m.whole && !m.note && keepOpen !== true) { dropEmptyAsk(); $('#mark-editor').hidden = true; consumeOverlayMark(); return; }
+  if (m.whole && !m.note && keepOpen !== true) {
+    if ((m.shared || replyOf(editingMark.book, m.id)) && !confirm('Текст вопроса пуст — удалить вопрос вместе с ответом автора?')) return;
+    dropEmptyAsk(true); $('#mark-editor').hidden = true; consumeOverlayMark(); return;
+  }
   if (m.note.length > NOTE_MAX && $('#mark-shared').checked) toast(`Автору уходит заметка до ${NOTE_MAX} знаков — эта длиннее и останется у вас`);
   const share = $('#mark-shared');
   if (!share.disabled && !!m.shared !== share.checked) {
@@ -8097,9 +8101,16 @@ async function syncNow() {
       replies = await pullReplies(user.id);
       syncFlags.lastFull = Date.now();
     }
-    const stateChanged = await syncState(user.id, full);
+    let stateChanged = false, stateErr = null;
+    // место и сборники не записались — подтянутое и отданное выше всё равно сохранить
+    try { stateChanged = await syncState(user.id, full); } catch (err) { stateErr = err; }
     saveSyncMeta();
     saveSettings(true);
+    if (stateErr) {
+      if (touched.size || replies) refreshAfterSync(touched, false);
+      if (replies) toast('Автор ответил на вашу заметку');
+      throw stateErr;
+    }
     syncFlags.lastOk = Date.now();
     syncFlags.err = null;
     if (touched.size || stateChanged || replies) refreshAfterSync(touched, stateChanged);
@@ -8146,6 +8157,7 @@ function dirtyMarks(now) {
     if (!SYNC_BOOK.test(bid) || !Array.isArray(list)) continue;
     for (const m of list) {
       if (!m || !SYNC_ID.test(m.id || '')) continue;
+      if (m.whole && !(m.note || '').trim()) continue;   // незаписанный вопрос автору — не пометка
       const key = markKey(bid, m.id);
       present.add(key);
       const h = markHash(m), s = seen[key];
@@ -8410,6 +8422,9 @@ function renderSyncLine() {
 window.addEventListener('storage', e => {
   if (e.key === SYNC_KEY) syncMeta = loadSyncMeta();
   else if (e.key === SETTINGS_KEY && e.newValue) {
+    // здесь открыто окно заметки — не подменять пометки под ним (недописанный вопрос пропал бы);
+    // запись той вкладки подхватит следующая сверка через аккаунт
+    if (!$('#mark-editor').hidden) return;
     try {
       const d = JSON.parse(e.newValue);
       for (const k of ['marks', 'collections', 'last', 'collTombs']) if (d[k] !== undefined) settings[k] = d[k];
@@ -8527,7 +8542,7 @@ async function loadInbox() {
     const part = await SB.rest('user_marks?select=user_id,book_id,mark_id,data,author_email,author_name,shared_at,updated_at,'
       + 'mark_reviews(status,reply,updated_at)&shared=is.true&deleted=is.false'
       + (me && me.id ? '&user_id=neq.' + encodeURIComponent(me.id) : '')   // свои отправленные — не «входящие»
-      + '&order=shared_at.desc.nullslast,mark_id.asc&limit=1000&offset=' + offset);
+      + '&order=shared_at.desc.nullslast,user_id.asc,book_id.asc,mark_id.asc&limit=1000&offset=' + offset);
     if (!Array.isArray(part)) break;
     rows = rows.concat(part);
     if (part.length < 1000) break;
@@ -8795,6 +8810,11 @@ if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 
 async function init() {
   migrateMarks();   // старые закладки/выделения → единые пометки (одноразово)
+  // незаписанные вопросы автору, оставшиеся от закрытой вкладки или ухода на вход
+  for (const [bid, list] of Object.entries(settings.marks || {})) {
+    const left = list.filter(m => !(m && m.whole && !(m.note || '').trim()));
+    if (left.length !== list.length) { if (left.length) settings.marks[bid] = left; else delete settings.marks[bid]; saveSettings(true); }
+  }
   applyTheme();
   applyLayout();
   applyAlign();
@@ -8803,6 +8823,7 @@ async function init() {
   let authBack = null;
   if (backendReady()) { try { authBack = SB.consumeAuthCallback(); } catch { /* не мешаем старту */ } }
   // вернулись с входа через Google — на то место, откуда уходили
+  if (!authBack) { try { sessionStorage.removeItem(AUTH_BACK); } catch { /* нет — и ладно */ } }
   if (authBack) {
     try {
       const было = sessionStorage.getItem(AUTH_BACK);
