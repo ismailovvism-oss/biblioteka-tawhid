@@ -242,6 +242,26 @@ body[data-align="justify"] .member p { text-align: justify; }
 .member .callout-warning, .member .callout-important { border-inline-start-color: #c9821e; }
 .member .callout-danger, .member .callout-failure { border-inline-start-color: var(--error); }
 .member .callout-success { border-inline-start-color: #3f8f54; }
+/* «Ответ составителя» в книге оппонента: читатель не должен спутать его с текстом автора
+   книги. Своя рамка и цвет, метка над заголовком — всегда, какой бы заголовок ни стоял. */
+.member .callout-otvet {
+  --otv: #2f7d6b;
+  border: 1px solid color-mix(in srgb, var(--otv) 45%, transparent);
+  border-inline-start: 4px solid var(--otv);
+  background: color-mix(in srgb, var(--otv) 7%, var(--panel));
+  font-style: normal;
+}
+body[data-theme="dark"] .member .callout-otvet { --otv: #5fb8a2; }
+.member .callout-otvet > .callout-title {
+  background: color-mix(in srgb, var(--otv) 16%, transparent);
+  color: var(--fg);
+}
+.member .callout-otvet .otv-label {
+  display: block; font-size: 0.72em; font-weight: 700; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--otv);
+}
+.member .callout-otvet .otv-title { display: block; }
+.member details.callout-otvet > summary.callout-title { align-items: baseline; }
 /* таблицы (справочники: соответствия терминов, парадигмы). Ключевое — .table-wrap:
    широкая таблица прокручивается ВНУТРИ себя, страница вбок не разъезжается. */
 .member .table-wrap {

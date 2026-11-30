@@ -122,6 +122,7 @@ const CALLOUT_LABELS = {
   important: 'Важное', warning: 'Предупреждение', success: 'Готово',
   question: 'Вопрос', failure: 'Ошибка', danger: 'Опасно',
   example: 'Пример', abstract: 'Резюме',
+  otvet: 'Ответ составителя',
 };
 
 /*
@@ -284,13 +285,23 @@ function renderBlocks(lines, base) {
         const title = (m[3] || '').trim() || CALLOUT_LABELS[type] || (type[0].toUpperCase() + type.slice(1));
         const body = run.slice(1);
         const bodyHtml = body.length ? '<div class="callout-body">' + renderBlocks(body, base).join('') + '</div>' : '';
+        /* «Ответ составителя» (книга оппонента с ответами): метка стоит ВСЕГДА, какой бы
+           заголовок ни дал составитель, — читатель не должен принять ответ за текст автора.
+           Свой заголовок идёт строкой под меткой; совпадает с меткой — не повторяем. */
+        let head = inlineMd(title);
+        if (type === 'otvet') {
+          const own = (m[3] || '').trim();
+          head = '<span class="otv-head"><span class="otv-label">' + CALLOUT_LABELS.otvet + '</span>'
+            + (own && own !== CALLOUT_LABELS.otvet ? '<span class="otv-title">' + inlineMd(own) + '</span>' : '')
+            + '</span>';
+        }
         if (fold) {
           out.push('<details class="callout callout-' + type + ' callout-foldable"' + (fold === '+' ? ' open' : '') + '>'
-            + '<summary class="callout-title">' + inlineMd(title) + '</summary>'
+            + '<summary class="callout-title">' + head + '</summary>'
             + bodyHtml + '</details>');
         } else {
           out.push('<div class="callout callout-' + type + '">'
-            + '<div class="callout-title">' + inlineMd(title) + '</div>'
+            + '<div class="callout-title">' + head + '</div>'
             + bodyHtml + '</div>');
         }
       } else {
