@@ -40,19 +40,6 @@ create or replace function public.is_owner_editor()
 returns boolean language sql stable security definer set search_path = '' as $$
   select exists (select 1 from public.note_editors e where e.user_id = auth.uid() and e.book_id = '*')
 $$;
--- заблокирован ли читатель. security definer: список видит только хозяин, а проверять его
--- политике заметок нужно и для редактора одной книги
-create or replace function public.is_note_blocked(p_user uuid)
-returns boolean language sql stable security definer set search_path = '' as $$
-  select exists (select 1 from public.note_blocked b where b.user_id = p_user)
-$$;
--- ответить можно только на отправленную автору, не удалённую заметку
-create or replace function public.mark_is_shared(p_user uuid, p_book text, p_mark text)
-returns boolean language sql stable security definer set search_path = '' as $$
-  select exists (select 1 from public.user_marks m
-                 where m.user_id = p_user and m.book_id = p_book and m.mark_id = p_mark
-                   and m.shared and not m.deleted)
-$$;
 
 -- ── Заблокированные читатели ─────────────────────────────────────────────────
 create table if not exists public.note_blocked (
@@ -117,6 +104,21 @@ create trigger user_state_touch before insert or update on public.user_state
 drop trigger if exists mark_reviews_touch on public.mark_reviews;
 create trigger mark_reviews_touch before insert or update on public.mark_reviews
   for each row execute function public.touch_updated_at();
+
+-- ── Проверки для политик (после таблиц: тело SQL-функции проверяется при создании) ──
+-- заблокирован ли читатель. security definer: список видит только хозяин, а проверять его
+-- политике заметок нужно и для редактора одной книги
+create or replace function public.is_note_blocked(p_user uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.note_blocked b where b.user_id = p_user)
+$$;
+-- ответить можно только на отправленную автору, не удалённую заметку
+create or replace function public.mark_is_shared(p_user uuid, p_book text, p_mark text)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.user_marks m
+                 where m.user_id = p_user and m.book_id = p_book and m.mark_id = p_mark
+                   and m.shared and not m.deleted)
+$$;
 
 -- ── Права и политики ─────────────────────────────────────────────────────────
 alter table public.note_editors enable row level security;
@@ -267,8 +269,10 @@ begin
       author_name  = coalesce(excluded.author_name,  t.author_name),
       updated_at = now();
 
-    res := res || jsonb_build_object('book', v_book, 'id', v_id, 'status', 'ok')
-               || case when refused is null then '{}'::jsonb else jsonb_build_object('refused', refused) end;
+    -- элемент собираем целиком и только потом кладём в массив: «массив || объект || объект»
+    -- добавил бы отказ отдельным элементом, и читалка его не увидела бы
+    res := res || jsonb_build_array(jsonb_build_object('book', v_book, 'id', v_id, 'status', 'ok')
+               || case when refused is null then '{}'::jsonb else jsonb_build_object('refused', refused) end);
   end loop;
   return res;
 end $$;
