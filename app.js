@@ -27,10 +27,10 @@ const DEFAULTS = {
                           можем, и редкие механические сдвиги там встречаются. Данные
                           при этом остаются дословными — снятие только при показе. */
   shelfCat: [],        // выбранный путь в дереве категорий ([] = корень)
-  shelfKind: 'book',   // вкладка полки: book (книги) | article (статьи)
   shelfFacets: {},     // активные фасеты: { langs:[], authors:[], era:[], tags:[] }
   last: {},            // bookId → { chapter, sector, page, ts }
   readDays: [],        // ['YYYY-MM-DD', …] — дни, когда что-то читали
+  dailyGoal: 0,        // цель на день, минут: 0 — выключена; 5/10/15/20/30 (блок «ЦЕЛЬ НА ДЕНЬ»)
   mtProvider: 'mymemory',  // последний выбранный движок машинного перевода
   mtModel: '',             // модель OpenRouter (id из его каталога); ключ — НЕ здесь, см. translate.js
   mtPrompt: 'plain',       // выбранный промпт перевода (id встроенного или своего)
@@ -838,6 +838,8 @@ function renderChapter() {
     stream.appendChild(singlePage ? articleEnd() : chapterEndNav());
     const отклик = singlePage ? articleReact() : null;   // «Полезно» — после .art-end: по её низу считается доля
     if (отклик) stream.appendChild(отклик);
+    const вопрос = singlePage ? articleAsk() : null;
+    if (вопрос) stream.appendChild(вопрос);
     const дальше = singlePage ? articleNext() : null;
     if (дальше) stream.appendChild(дальше);
   }
@@ -1065,6 +1067,7 @@ function updatePageIndicator() {
 
 let scrollTick = false;
 function queueActive() {
+  if (goalTimer) goalAct = Date.now();   // «Цель на день»: прокрутка — действие читателя; цель выключена — таймера нет
   if (scrollTick) return;
   scrollTick = true;
   requestAnimationFrame(() => { scrollTick = false; updateActive(); });
@@ -2126,7 +2129,8 @@ function сверитьПометки() {
 
 function applyMarks() {
   // закладки на сектор — метка на самой паре
-  const закладки = new Set(getMarks().filter(m => !isClip(m)).map(m => m.chapter + ':' + m.sector));
+  // вопрос ко всей статье (whole) — не закладка на её первом абзаце
+  const закладки = new Set(getMarks().filter(m => !isClip(m) && !m.whole).map(m => m.chapter + ':' + m.sector));
   stream.querySelectorAll('.pair').forEach(el => {
     el.classList.toggle('bookmarked', закладки.has(el.dataset.chapter + ':' + el.dataset.id));
   });
@@ -2207,7 +2211,7 @@ function toggleActiveBookmark() {
   const secId = activeEl.dataset.id;
   const list = markList();
   const глава = chapterOf(activeEl);
-  const i = list.findIndex(m => !isClip(m) && m.sector === secId && m.chapter === глава);
+  const i = list.findIndex(m => !isClip(m) && !m.whole && m.sector === secId && m.chapter === глава);
   if (i >= 0) list.splice(i, 1);
   else list.push({
     id: newMarkId(), chapter: глава, sector: secId, lang: null,
@@ -2225,7 +2229,7 @@ function toggleActiveBookmark() {
 function updateBookmarkBtn() {
   const btn = $('#btn-bookmark');
   const глава = activeEl ? chapterOf(activeEl) : chapterIndex;
-  const on = !!(book && activeEl && getMarks().some(m => !isClip(m) && m.sector === activeEl.dataset.id && m.chapter === глава));
+  const on = !!(book && activeEl && getMarks().some(m => !isClip(m) && !m.whole && m.sector === activeEl.dataset.id && m.chapter === глава));
   btn.classList.toggle('active-mark', on);
   btn.title = on ? 'Убрать закладку' : 'Закладка на текущем месте';
 }
@@ -2282,6 +2286,7 @@ function openMarkEditor(mid, { focusNote = false, bookOf = bookId } = {}) {
   $('#mark-note').value = m.note || '';
   $('#mark-tags').value = (m.tags || []).join(', ');
   renderMarkShare(bookOf, m);   // «Отправить автору» и ответ автора
+  box.querySelector('h2').textContent = m.whole ? 'Вопрос автору' : 'Пометка';
 
   // палитра: у закладки цвета нет — красить нечего
   const pal = $('#mark-colors');
@@ -2305,6 +2310,22 @@ function openMarkEditor(mid, { focusNote = false, bookOf = bookId } = {}) {
   if (focusNote) setTimeout(() => $('#mark-note').focus(), 60);
 }
 
+/* Вопрос ко всей статье, закрытый без текста, — не пометка: убираем молча. Зовётся при
+   «Сохранить» с пустым полем и при любом закрытии окна (Esc, «назад», тап мимо). */
+function dropEmptyAsk() {
+  if (!editingMark) return;
+  const m = findMark(editingMark.id, editingMark.book);
+  if (!m || !m.whole || (m.note || '').trim()) return;
+  const list = settings.marks[editingMark.book] || [];
+  const i = list.indexOf(m);
+  if (i >= 0) list.splice(i, 1);
+  if (!list.length) delete settings.marks[editingMark.book];
+  saveSettings();
+  buildMarkPanel();
+}
+new MutationObserver(() => { if ($('#mark-editor').hidden) dropEmptyAsk(); })
+  .observe($('#mark-editor'), { attributes: true, attributeFilter: ['hidden'] });
+
 /* «Книга · Глава · стр. N» — источник вырезки, читаемый и вне книги.
    withBook: в списке вырезок название книги нужно ВСЕГДА (там вперемешку разные книги),
    а в панели внутри книги оно только шумит — и так понятно, где находишься. */
@@ -2325,6 +2346,7 @@ function saveMarkEditor(keepOpen) {
   const m = findMark(editingMark.id, editingMark.book);
   if (!m) return;
   m.note = $('#mark-note').value.trim();
+  if (m.whole && !m.note && keepOpen !== true) { dropEmptyAsk(); $('#mark-editor').hidden = true; consumeOverlayMark(); return; }
   if (m.note.length > NOTE_MAX && $('#mark-shared').checked) toast(`Автору уходит заметка до ${NOTE_MAX} знаков — эта длиннее и останется у вас`);
   const share = $('#mark-shared');
   if (!share.disabled && !!m.shared !== share.checked) {
@@ -4254,6 +4276,7 @@ function syncSettingControls() {
   $('#set-hl').value = settings.hlActive || 'auto';
   $('#set-order').value = settings.swap ? '1' : '0';
   $('#set-align').value = settings.align;
+  $('#set-goal').value = String(goalMin());
   $('#set-debug').checked = settings.debug;
 }
 
@@ -4292,7 +4315,7 @@ function bindSettings() {
 
 /* ===== резервная копия настроек и закладок ===== */
 function exportSettings() {
-  const blob = new Blob([JSON.stringify(settings, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify(goalBackup(settings), null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   const stamp = new Date().toISOString().slice(0, 10);
@@ -4308,6 +4331,7 @@ function importSettings(file) {
     let data;
     try { data = JSON.parse(reader.result); } catch { toast('Не удалось прочитать файл'); return; }
     if (!data || typeof data !== 'object') { toast('Файл не похож на резервную копию'); return; }
+    goalRestore(data);   // журнал минут — в свой ключ, не в settings (копии до v96 его не несут)
     Object.assign(settings, data);
     syncForgetSeen();   // копия заменила пометки: отсутствующее в ней — не «удалённое», в аккаунте оно цело
     saveSettings();
@@ -4315,6 +4339,7 @@ function importSettings(file) {
     applyLayout();
     applyAlign();
     syncSettingControls();
+    goalChanged();
     if (book) {
       // видимость из бэкапа могла быть с языком другой книги — иначе глава станет пустой
       if (!['both', ...book.languages, ...(book.languages.length > 1 ? book.languages.map(l => 'quiz:' + l) : [])].includes(settings.visibility)) settings.visibility = 'both';
@@ -4368,6 +4393,7 @@ function buildStats() {
   ];
   const box = $('#stats-body');
   box.innerHTML = '';
+  goalStatsInto(box);   // «Цель на день»: сегодня, неделя, серия — только при включённой цели
   for (const [k, v] of rows) {
     const row = document.createElement('div');
     row.className = 'stat-row';
@@ -4388,6 +4414,271 @@ function buildStats() {
 }
 
 $('#btn-stats').addEventListener('click', () => { $('#settings').hidden = true; buildStats(); openOverlay($('#stats')); });
+
+/* ===== ЦЕЛЬ НА ДЕНЬ (2026-11-30, sw v96) =====
+ * Дневная норма чтения (settings.dailyGoal, минут: 0 — выключена, иначе GOAL_CHOICES) и честный
+ * учёт времени по дням. ⚠ Выключена — блок молчит: ни таймера, ни слушателей, ни узлов на
+ * полке и в статистике, журнал не читается. В путь прокрутки (queueActive) добавлено одно
+ * сравнение, чтений раскладки здесь нет нигде.
+ *
+ * Время идёт, только когда разом: (1) на экране чтение — книга, статья, а поверх них комикс или
+ * «Ясный разбор» (body[data-view=reading]); (2) вкладка видима; (3) читатель что-то делал —
+ * листал, касался, нажимал клавишу — не дольше GOAL_IDLE назад. Засчитывается отрезок до
+ * «последнее действие + GOAL_IDLE», поэтому отошедший от экрана получает не больше полутора
+ * минут, сколько бы вкладка ни стояла открытой, а проспавший таймер лишнего не насчитает.
+ * Карточка книги, полка, поиск с полки — не чтение.
+ *
+ * Журнал — свой ключ localStorage (GOAL_KEY), а не settings: тик раз в 15 с переписывает пару
+ * килобайт журнала, а saveSettings сериализует все настройки вместе с пометками. Журнал
+ * читается заново на каждом тике — две вкладки не затирают минуты друг друга. Вкладка
+ * скрылась или закрывается (visibilitychange, pagehide) — хвост записывается сразу. В
+ * резервную копию журнал уходит полем goalLog (goalBackup), при импорте сливается по дням,
+ * большее из двух (goalRestore): копия с другого устройства не стирает сегодняшние минуты. */
+const GOAL_KEY = 'chitalka:goal';   // { d: { 'ГГГГ-ММ-ДД': секунд }, ok: { 'ГГГГ-ММ-ДД': выполненная цель, мин } }
+const GOAL_CHOICES = [5, 10, 15, 20, 30];
+const GOAL_TICK = 15000;     // мс: тик, пока открыт текст и вкладка видима
+const GOAL_IDLE = 90000;     // мс без действий читателя — счёт замирает
+const GOAL_KEEP = 90;        // дней хранятся минуты
+const GOAL_KEEP_OK = 400;    // дней хранятся отметки «выполнена» — по ним серия, она бывает длиннее
+const GOAL_ACTS = ['pointerdown', 'keydown'];      // прокрутку отмечает queueActive
+const GOAL_OPT = { capture: true, passive: true };
+let goalTimer = 0;       // setInterval счёта: есть, только пока идёт счёт
+let goalWatch = false;   // слушатели видимости навешаны: цель включена и открыт текст
+let goalAct = 0;         // последнее действие читателя, Date.now()
+let goalFrom = 0;        // с этого мгновения время ещё не засчитано
+let goalStripEl = null;  // полоска дня на полке
+
+function goalMin() {
+  const m = Number(settings.dailyGoal);
+  return GOAL_CHOICES.includes(m) ? m : 0;
+}
+function goalRead() {
+  let g = null;
+  try { g = JSON.parse(localStorage.getItem(GOAL_KEY) || 'null'); } catch { /* приватный режим, битая запись */ }
+  if (!g || typeof g !== 'object') g = {};
+  if (!g.d || typeof g.d !== 'object') g.d = {};
+  if (!g.ok || typeof g.ok !== 'object') g.ok = {};
+  return g;
+}
+function goalWrite(g) {
+  const край = дней => { const x = new Date(); x.setDate(x.getDate() - дней); return localDay(x); };
+  const d0 = край(GOAL_KEEP), ok0 = край(GOAL_KEEP_OK);   // 'ГГГГ-ММ-ДД' сравниваются как строки
+  for (const k of Object.keys(g.d)) if (k < d0) delete g.d[k];
+  for (const k of Object.keys(g.ok)) if (k < ok0) delete g.ok[k];
+  try { localStorage.setItem(GOAL_KEY, JSON.stringify({ d: g.d, ok: g.ok })); } catch { /* без журнала — читать не мешаем */ }
+}
+// день засчитан: цель тогда выполнили; сегодня — ещё и если минут уже не меньше нынешней цели
+function goalMet(g, day) {
+  return !!g.ok[day] || (day === localDay(new Date()) && (g.d[day] || 0) >= goalMin() * 60);
+}
+// дней подряд с выполненной целью; сегодня, пока цель не выполнена, серию не рвёт
+function goalStreak(g) {
+  const d = new Date();
+  if (!goalMet(g, localDay(d))) d.setDate(d.getDate() - 1);
+  let n = 0;
+  while (goalMet(g, localDay(d)) && n <= GOAL_KEEP_OK) { n++; d.setDate(d.getDate() - 1); }
+  return n;
+}
+// цель выполнена сейчас — отметить день; true — сказать читателю (раз в день, при поднятой цели — снова)
+function goalCheck(g, day) {
+  const цель = goalMin();
+  if (!цель || (g.d[day] || 0) < цель * 60 || g.ok[day] >= цель) return false;
+  g.ok[day] = цель;
+  return true;
+}
+function goalCheer(g) {
+  const n = goalStreak(g);
+  // тихое сообщение снизу на пару секунд: текст не перекрывает и нажатий не перехватывает
+  toast('Цель на сегодня выполнена' + (n > 1 ? ` · ${n} ${plural(n, 'день', 'дня', 'дней')} подряд` : ''))
+    .classList.add('toast-soft');
+}
+
+function goalTick() {
+  const now = Date.now();
+  const мс = Math.min(now, goalAct + GOAL_IDLE) - goalFrom;
+  goalFrom = now;
+  // читатель бездействует; текст записи ещё не на экране (грузится) или не загрузился
+  if (мс <= 0 || !streamOf) return;
+  const g = goalRead();
+  const day = localDay(new Date(now));
+  g.d[day] = Math.round((Number(g.d[day]) || 0) + мс / 1000);
+  const сказать = goalCheck(g, day);
+  goalWrite(g);
+  if (сказать) goalCheer(g);
+}
+function goalTouch() { goalAct = Date.now(); }
+// счёт идёт, только пока цель включена, открыт текст и вкладка видима; зовут вход и выход из чтения
+function goalSync() {
+  const следить = goalMin() > 0 && document.body.dataset.view === 'reading';
+  if (следить !== goalWatch) {
+    goalWatch = следить;
+    const как = следить ? 'addEventListener' : 'removeEventListener';
+    document[как]('visibilitychange', goalSync);
+    window[как]('pageshow', goalSync);   // возврат из кеша страниц (bfcache)
+    window[как]('pagehide', goalStop);
+  }
+  const идёт = следить && document.visibilityState === 'visible';
+  if (идёт && !goalTimer) {
+    goalAct = goalFrom = Date.now();   // открыть текст, вернуться во вкладку — тоже действие
+    goalTimer = setInterval(goalTick, GOAL_TICK);
+    for (const t of GOAL_ACTS) document.addEventListener(t, goalTouch, GOAL_OPT);
+  } else if (!идёт && goalTimer) goalStop();
+}
+function goalStop() {
+  if (!goalTimer) return;
+  goalTick();   // недосчитанный хвост — сразу: вкладку могут больше не открыть
+  clearInterval(goalTimer);
+  goalTimer = 0;
+  for (const t of GOAL_ACTS) document.removeEventListener(t, goalTouch, GOAL_OPT);
+}
+// цель сменили (настройки, импорт копии): счёт, полоска на полке и, если уже набрано, поздравление
+function goalChanged() {
+  goalSync();
+  goalStripRefresh();
+  if (!goalMin()) return;
+  const g = goalRead();
+  if (goalCheck(g, localDay(new Date()))) { goalWrite(g); goalCheer(g); }
+}
+
+const goalOpenStats = () => { buildStats(); openOverlay($('#stats')); };
+
+/* Полоска дня на полке: «Сегодня: 6 из 10 мин», полоса, серия. Рисуется из журнала синхронно
+   (один разбор пары килобайт), панель полки не трогает; нажатие — окно статистики. */
+function goalStrip() {
+  const цель = goalMin();
+  if (!цель) return null;
+  const g = goalRead();
+  const day = localDay(new Date());
+  const сек = g.d[day] || 0;
+  const готово = сек >= цель * 60;   // по нынешней цели: подняли её — снова «из»; в серии день уже засчитан
+  const n = goalStreak(g);
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'goal-day' + (готово ? ' done' : '');
+  b.title = 'Цель на день — статистика чтения';
+  const line = document.createElement('span');
+  line.className = 'goal-line';
+  const t = document.createElement('span');
+  t.className = 'goal-text';
+  t.append(svgIco(готово ? 'check' : 'target'), готово
+    ? ` Цель выполнена · ${Math.floor(сек / 60)} мин`
+    : ` Сегодня: ${Math.floor(сек / 60)} из ${цель} мин`);
+  line.appendChild(t);
+  if (n > 1) {
+    const s = document.createElement('span');
+    s.className = 'goal-streak';
+    s.textContent = `${n} ${plural(n, 'день', 'дня', 'дней')} подряд`;
+    line.appendChild(s);
+  }
+  b.append(line, readBar(сек / (цель * 60) * 100));
+  b.addEventListener('click', goalOpenStats);
+  return b;
+}
+function goalStripInto(host) {
+  goalStripEl = goalStrip();
+  if (goalStripEl) host.appendChild(goalStripEl);
+}
+// на месте, не перерисовывая полку: полоска — первая на полке (renderLibrary)
+function goalStripRefresh() {
+  if (!onShelf) return;
+  const было = goalStripEl && goalStripEl.isConnected ? goalStripEl : null;
+  goalStripEl = goalStrip();
+  if (было && goalStripEl) было.replaceWith(goalStripEl);
+  else if (было) было.remove();
+  else if (goalStripEl) stream.prepend(goalStripEl);
+}
+
+/* В окне статистики: цель, сегодня, серия и последние 7 дней столбиками. */
+const GOAL_WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+function goalStatsInto(box) {
+  const цель = goalMin();
+  if (!цель) return;
+  if (goalTimer) goalTick();   // окно открыли посреди чтения — показать и последние секунды
+  const g = goalRead();
+  const сегодня = localDay(new Date());
+  const сек = g.d[сегодня] || 0;
+  const n = goalStreak(g);
+  const sec = document.createElement('section');
+  sec.className = 'goal-stats';
+  const строка = (k, v) => {
+    const row = document.createElement('div');
+    row.className = 'stat-row';
+    const key = document.createElement('span');
+    key.textContent = k;
+    const val = document.createElement('b');
+    val.textContent = v;
+    row.append(key, val);
+    sec.appendChild(row);
+  };
+  строка('Цель на день', `${цель} мин`);
+  строка('Сегодня', сек >= цель * 60 ? `${Math.floor(сек / 60)} мин · выполнена` : `${Math.floor(сек / 60)} из ${цель} мин`);
+  строка('Цель выполнена подряд', `${n} ${plural(n, 'день', 'дня', 'дней')}`);
+  // неделя: столбик — минуты дня, пунктир — уровень цели
+  const дни = [];
+  for (let i = 6; i >= 0; i--) {
+    const x = new Date();
+    x.setDate(x.getDate() - i);
+    const k = localDay(x);
+    дни.push({ k, wd: GOAL_WD[x.getDay()], сек: g.d[k] || 0, ok: goalMet(g, k), сегодня: i === 0 });
+  }
+  const потолок = Math.max(цель * 60, ...дни.map(d => d.сек)) * 1.1;   // запас сверху: пунктир цели не прилипает к краю
+  const week = document.createElement('div');
+  week.className = 'goal-week';
+  week.style.setProperty('--gw-goal', (цель * 60 / потолок * 100).toFixed(1) + '%');
+  week.setAttribute('role', 'img');
+  week.setAttribute('aria-label', 'Последние 7 дней: ' + дни.map(d => `${d.wd} ${Math.floor(d.сек / 60)} мин`).join(', '));
+  for (const d of дни) {
+    const col = document.createElement('div');
+    col.className = 'gw-day' + (d.ok ? ' ok' : '') + (d.сегодня ? ' today' : '');
+    const мин = document.createElement('span');
+    мин.className = 'gw-n';
+    мин.textContent = d.сек >= 60 ? String(Math.floor(d.сек / 60)) : '';
+    const bar = document.createElement('span');
+    bar.className = 'gw-col';
+    const fill = document.createElement('i');
+    fill.style.height = (d.сек / потолок * 100).toFixed(1) + '%';
+    bar.appendChild(fill);
+    const wd = document.createElement('span');
+    wd.className = 'gw-wd';
+    wd.textContent = d.wd;
+    col.append(мин, bar, wd);
+    week.appendChild(col);
+  }
+  sec.appendChild(week);
+  const всего = Math.floor(дни.reduce((s, d) => s + d.сек, 0) / 60);
+  const сделано = дни.filter(d => d.ok).length;
+  const итог = document.createElement('p');
+  итог.className = 'stat-note goal-note';
+  итог.textContent = `За 7 дней — ${всего} мин, цель выполнена ${сделано} из 7 дней. `
+    + 'Считается время, пока открыт текст и вы его читаете — листаете, касаетесь экрана; '
+    + 'полторы минуты без действий — счёт замирает.';
+  sec.appendChild(итог);
+  box.appendChild(sec);
+}
+
+// резервная копия: журнал — полем goalLog рядом с настройками (в самих settings его нет)
+function goalBackup(s) {
+  if (goalTimer) goalTick();
+  const g = goalRead();
+  if (!Object.keys(g.d).length && !Object.keys(g.ok).length) return s;
+  return Object.assign({}, s, { goalLog: { d: g.d, ok: g.ok } });
+}
+function goalRestore(data) {
+  const log = data.goalLog;
+  delete data.goalLog;   // в settings журналу не место
+  if (!log || typeof log !== 'object') return;
+  const g = goalRead();
+  const день = k => /^\d{4}-\d\d-\d\d$/.test(k);
+  for (const [k, v] of Object.entries(log.d || {})) if (день(k) && Number(v) > 0) g.d[k] = Math.max(g.d[k] || 0, Math.round(Number(v)));
+  for (const [k, v] of Object.entries(log.ok || {})) if (день(k) && GOAL_CHOICES.includes(Number(v))) g.ok[k] = Math.max(g.ok[k] || 0, Number(v));
+  goalWrite(g);
+}
+
+$('#set-goal').addEventListener('change', e => {
+  settings.dailyGoal = Number(e.target.value) || 0;
+  saveSettings();
+  goalChanged();
+});
 
 $('#set-export').addEventListener('click', exportSettings);
 $('#set-import-btn').addEventListener('click', () => $('#set-import').click());
@@ -5357,14 +5648,23 @@ const KINDS = [
   { id: 'book', tab: 'Книги', all: 'Все книги', gen: 'книг', ico: 'library' },
   { id: 'article', tab: 'Статьи', all: 'Все статьи', gen: 'статей', ico: 'article' },
 ];
-const kindMeta = id => KINDS.find(k => k.id === id) || KINDS[0];
-// вкладка полки: сохранённая, но только если записи такого типа вообще есть
+const KIND_ALL = { id: 'all', all: 'Все темы', gen: 'записей' };
+const kindMeta = id => (id === 'all' ? KIND_ALL : KINDS.find(k => k.id === id) || KINDS[0]);
+/* Тип записи на полке — отбор, а не вкладка (2026-11-23, sw v94). Слова хозяина (15.11):
+   «главное темы, навигация, группировка по темам, а не по статьям и книгам… может, статья
+   есть по теме, а он в книгах, или наоборот». Поэтому по умолчанию на полке всё вместе по
+   темам (`all`), а «Книги» и «Статьи» — чипы в ряду отбора: выбрал — видишь только их и в
+   их прежнем виде (обложки на полке или лента). Как и прочие чипы, отбор живёт до
+   перезагрузки, а не в settings: иначе пришедший позже застрял бы в «Книгах» и не знал
+   почему. Ссылку с отбором несёт адрес (`?tab=books|articles`, SPEC 5.9). */
+let shelfType = 'all';
 function shelfKind() {
-  const есть = k => library.some(e => kindOf(e) === k);
-  const хочу = settings.shelfKind === 'article' ? 'article' : 'book';
-  const другая = хочу === 'book' ? 'article' : 'book';
-  return есть(хочу) || !есть(другая) ? хочу : другая;
+  if (shelfType !== 'book' && shelfType !== 'article') return 'all';
+  return library.some(e => kindOf(e) === shelfType) ? shelfType : 'all';
 }
+const ofType = (e, вид = shelfKind()) => вид === 'all' || kindOf(e) === вид;
+// типы записей, которые в библиотеке вообще есть: из одного типа выбирать нечего
+const shelfTypes = () => KINDS.filter(k => library.some(e => kindOf(e) === k.id));
 
 /* Время чтения — по числу слов основного текста (`counts.words` в реестре, его считает
    tools/gen-meta.js). 200 слов в минуту: текст плотный, с цитатами и терминами, быстрее
@@ -5541,9 +5841,9 @@ function renderTree() {
   for (const n of taxNodes) { const p = catPathNames(n.id); if (p.length === cat.length && p.every((s, i) => s === cat[i])) { selId = n.id; break; } }
   const activeIds = new Set(selId ? catChain(selId).map(n => n.id) : []);
   const collapsed = new Set(Array.isArray(settings.treeCollapsed) ? settings.treeCollapsed : []);
-  // дерево общее для книг и статей, а счёт — по открытой вкладке: иначе «· 3» ведёт к одной записи
+  // счёт — по выбранному типу: иначе при отборе «Книги» «· 3» вело бы к одной книге
   const вид = shelfKind();
-  const свои = library.filter(e => kindOf(e) === вид);
+  const свои = library.filter(e => ofType(e, вид));
   const countUnder = node => {
     const np = catPathNames(node.id);
     return свои.filter(e => { const p = bookCatPath(e); return np.every((s, i) => p[i] === s); }).length;
@@ -5602,7 +5902,7 @@ function renderFilterSheet() {
   const facets = (settings.shelfFacets && typeof settings.shelfFacets === 'object') ? settings.shelfFacets : (settings.shelfFacets = {});
   const cat = Array.isArray(settings.shelfCat) ? settings.shelfCat : [];
   const вид = shelfKind();
-  const underCat = library.filter(e => kindOf(e) === вид && entryInCat(e, cat));
+  const underCat = library.filter(e => ofType(e, вид) && entryInCat(e, cat));
   let any = false;
   for (const f of FACETS) {
     /* Считаем значения по книгам, прошедшим ВСЕ ОСТАЛЬНЫЕ группы фасетов, а не по
@@ -5649,19 +5949,21 @@ function renderFilterSheet() {
 let shelfQuery = '';   /* намеренно НЕ в settings: сохранённый между запусками фильтр
                           при следующем запуске выглядит как «библиотека опустела» */
 const SHELF_SORTS = [
-  { id: 'new', label: 'сначала новые', only: 'article' },   // по дате публикации — она есть у статей
+  { id: 'new', label: 'сначала новые', only: ['article', 'all'] },   // по дате публикации — она есть у статей
   { id: 'manual', label: 'как в реестре' },
   { id: 'title', label: 'по названию' },
   { id: 'author', label: 'по автору' },
   { id: 'recent', label: 'сначала читаемые' },
 ];
-/* Порядок у книг и у статей свой и помнится порознь. Книги по умолчанию стоят как в
-   реестре — это авторская расстановка. Статьи — лентой, свежие сверху: их пишут одну за
-   другой, и читателю, который возвращается, нужна новая, а не первая по реестру. */
-const sortsFor = вид => SHELF_SORTS.filter(s => !s.only || s.only === вид);
-const sortKey = вид => (вид === 'article' ? 'shelfSortArticles' : 'shelfSort');
+/* Порядок у общей полки, у книг и у статей свой и помнится порознь. Книги по умолчанию
+   стоят как в реестре — это авторская расстановка. Статьи — лентой, свежие сверху: их пишут
+   одну за другой, и читателю, который возвращается, нужна новая, а не первая по реестру.
+   Общая полка — тоже «сначала новые»: внутри темы свежие статьи сверху, книги (даты у них
+   нет) следом в порядке реестра. */
+const sortsFor = вид => SHELF_SORTS.filter(s => !s.only || s.only.includes(вид));
+const sortKey = вид => (вид === 'article' ? 'shelfSortArticles' : вид === 'all' ? 'shelfSortAll' : 'shelfSort');
 const shelfSort = (вид = shelfKind()) =>
-  sortsFor(вид).some(s => s.id === settings[sortKey(вид)]) ? settings[sortKey(вид)] : (вид === 'article' ? 'new' : 'manual');
+  sortsFor(вид).some(s => s.id === settings[sortKey(вид)]) ? settings[sortKey(вид)] : (вид === 'book' ? 'manual' : 'new');
 
 /* Строка, по которой ищем: название на всех языках, авторы, теги, жанр, путь раздела.
    Нормализуем тем же foldChar, что и поиск по тексту, — значит арабское название
@@ -5866,7 +6168,6 @@ let shelfStatus = 'all';   // all | none | reading | done
 let shelfLen = 'any';      // any | short | long — только у статей
 let shelfForm = 'any';     // any | brief | full — только у статей: краткие ответы или исследования
 const LEN_SHORT = 15, LEN_LONG = 30;   // минуты чтения
-let shelfChipsOf = null;   // вкладка, на которой выбраны чипы: на другой они не действуют
 const lenIs = (e, id) => { const мин = minutesOf(e); return мин != null && (id === 'short' ? мин <= LEN_SHORT : мин >= LEN_LONG); };
 const statusOk = e => shelfStatus === 'all' || readState(e) === shelfStatus;
 const lenOk = e => shelfLen === 'any' || lenIs(e, shelfLen);
@@ -5960,10 +6261,14 @@ function pinnedBlock(закреп) {
   return box;
 }
 
-function articleItem(e) {
+/* Карточка ленты. `смешано` — общая полка, где книги и статьи стоят вперемешку: тогда в
+   подписи назван тип («Книга · 37 глав», «Статья · 39 мин»), а у книги ещё и автор —
+   статьи пишет один автор библиотеки, книги — разные. */
+function articleItem(e, смешано = false) {
+  const книга = kindOf(e) === 'book';
   const card = document.createElement('button');
   card.type = 'button';
-  card.className = 'art-card';
+  card.className = 'art-card' + (книга ? ' is-book' : '');
   const thumb = document.createElement('span');
   thumb.className = 'art-thumb';
   coverInto(thumb, e, '');
@@ -5980,6 +6285,14 @@ function articleItem(e) {
     title.append(' ', новое);
   }
   main.appendChild(title);
+  const авторы = книга && Array.isArray(e.authors) ? e.authors.filter(Boolean).join(', ') : '';
+  if (авторы) {
+    const a = document.createElement('span');
+    a.className = 'art-author';
+    a.dir = 'auto';
+    a.textContent = авторы;
+    main.appendChild(a);
+  }
   const аннотация = plainOf(e.description);
   if (аннотация) {
     const d = document.createElement('span');
@@ -5990,6 +6303,13 @@ function articleItem(e) {
 
   const meta = document.createElement('span');
   meta.className = 'art-meta';
+  if (смешано && !isBrief(e)) {
+    // тип — первым словом: на общей полке это главное, что отличает запись от соседней
+    const t = document.createElement('span');
+    t.className = 'kind-tag';
+    t.textContent = книга ? 'Книга' : 'Статья';
+    meta.appendChild(t);
+  }
   if (isBrief(e)) meta.appendChild(briefTag());
   if (e.razbor) {                     // есть «Ясный разбор» (SPEC 3.4h): сведения кладёт gen-meta.js
     const t = document.createElement('span');
@@ -5999,7 +6319,9 @@ function articleItem(e) {
     meta.appendChild(t);
   }
   const path = bookCatPath(e);
-  const биты = [seriesLabel(e), path.length ? path[path.length - 1] : '', readTime(e), entryDate(e)].filter(Boolean);
+  const глав = книга && e.counts && e.counts.chapters;
+  const объём = книга ? (глав ? `${глав} ${plural(глав, 'глава', 'главы', 'глав')}` : '') : readTime(e);
+  const биты = [seriesLabel(e), path.length ? path[path.length - 1] : '', объём, entryDate(e)].filter(Boolean);
   if (биты.length) { const t = document.createElement('span'); t.textContent = биты.join(' · '); meta.appendChild(t); }
   // начатая и дочитанная статья — как «стр. N» на обложке начатой книги
   const состояние = readState(e);
@@ -6077,10 +6399,11 @@ function renderBookList(shown, view, host, минимум = 0) {
   if (shelfObserver) { shelfObserver.disconnect(); shelfObserver = null; }
   if (shelfOnScroll) { window.removeEventListener('scroll', shelfOnScroll); shelfOnScroll = null; }
 
-  // feed — лента статей; три остальных вида — книжные
-  const make = view === 'feed' ? articleItem : view === 'spines' ? spineItem : view === 'list' ? listItem : coverItem;
+  // feed — лента статей; mixed — та же лента, но с книгами (общая полка); три остальных — книжные
+  const make = view === 'mixed' ? e => articleItem(e, true) : view === 'feed' ? e => articleItem(e)
+    : view === 'spines' ? spineItem : view === 'list' ? listItem : coverItem;
   const box = document.createElement('div');
-  box.className = view === 'feed' ? 'artfeed' : view === 'spines' ? 'spineshelf' : view === 'list' ? 'booklist' : 'shelf';
+  box.className = view === 'feed' || view === 'mixed' ? 'artfeed' : view === 'spines' ? 'spineshelf' : view === 'list' ? 'booklist' : 'shelf';
   host.appendChild(box);
 
   const sentinel = document.createElement('div');
@@ -6142,16 +6465,120 @@ function renderBookList(shown, view, host, минимум = 0) {
   pump(Math.max(SHELF_CHUNK, Math.min(минимум, SHELF_RESTORE_MAX)));
 }
 
+/* ===== общая полка: записи по темам (2026-11-23, sw v94) =====
+   Макет, одобренный хозяином 15.11: заголовок темы, справа «всё по теме», под ним книги и
+   статьи этой темы вперемешку. Тема — узел дерева на уровень ниже выбранного раздела: на
+   корне — «Акъида», «Фикх и усуль»…, внутри «Фикха» — его подразделы; записи, стоящие в
+   самом выбранном разделе, — первой группой под его именем. В группе — до MIX_GROUP_MAX
+   записей: «всё по теме» выбирает тему, и там она раскрыта целиком. Группа одна (лист
+   дерева) или идёт поиск — группы не нужны: плоский список порциями, как раньше.
+   Порядок групп — как в taxonomy.json (авторская расстановка), без раздела — в конце. */
+const MIX_GROUP_MAX = 4;
+/* Какие записи темы показать в её группе. Первые по порядку — но тип, который в теме есть,
+   не должен пропасть: у книг нет даты, при «сначала новые» они всегда в конце, и четыре
+   свежие статьи заслоняли бы книгу по той же теме. Тогда последнее место отдаём первой
+   записи недостающего типа; порядок внутри группы остаётся порядком списка. */
+function mixPick(записи) {
+  if (записи.length <= MIX_GROUP_MAX) return записи;
+  const взяли = записи.slice(0, MIX_GROUP_MAX);
+  for (const k of KINDS) {
+    if (взяли.some(e => kindOf(e) === k.id)) continue;
+    const первая = записи.find(e => kindOf(e) === k.id);
+    if (!первая) continue;
+    // заменяем последнюю запись того типа, которого взято больше всего
+    const много = KINDS.map(t => t.id).sort((a, b) => взяли.filter(e => kindOf(e) === b).length - взяли.filter(e => kindOf(e) === a).length)[0];
+    let i = взяли.length - 1;
+    while (i >= 0 && kindOf(взяли[i]) !== много) i--;
+    if (i >= 0) взяли.splice(i, 1);
+    взяли.push(первая);
+  }
+  const место = new Map(записи.map((e, i) => [e, i]));
+  return взяли.sort((a, b) => место.get(a) - место.get(b));
+}
+function renderMixed(shown, host, минимум = 0) {
+  const cat = Array.isArray(settings.shelfCat) ? settings.shelfCat : [];
+  // ключ группы: 'n:<тема>' — подраздел; 'self' — записи в самом выбранном разделе; 'none' — без раздела
+  const группы = new Map();
+  for (const e of shown) {
+    const p = bookCatPath(e);
+    let ключ, имя, путь;
+    if (p.length > cat.length) { имя = p[cat.length]; путь = [...cat, имя]; ключ = 'n:' + имя; }
+    else if (cat.length) { имя = cat[cat.length - 1]; путь = cat.slice(); ключ = 'self'; }
+    else { имя = 'Без раздела'; путь = null; ключ = 'none'; }
+    const г = группы.get(ключ) || группы.set(ключ, { имя, путь, записи: [] }).get(ключ);
+    г.записи.push(e);
+  }
+  if (shelfQuery || группы.size < 2) { renderBookList(shown, 'mixed', host, минимум); return; }
+
+  // досыпка порциями здесь не нужна (в каждой группе не больше MIX_GROUP_MAX) — гасим прежнюю
+  if (shelfObserver) { shelfObserver.disconnect(); shelfObserver = null; }
+  if (shelfOnScroll) { window.removeEventListener('scroll', shelfOnScroll); shelfOnScroll = null; }
+
+  // порядок тем — как в taxonomy.json; сам раздел — первым, «без раздела» — последним
+  const порядок = new Map();
+  taxNodes.forEach((n, i) => { if (!порядок.has(n.name)) порядок.set(n.name, i); });
+  const вес = ([ключ, г]) => (ключ === 'self' ? -1 : ключ === 'none' ? 1e9 : порядок.has(г.имя) ? порядок.get(г.имя) : 1e8);
+  const ряд = [...группы].sort((a, b) => вес(a) - вес(b) || cmpRu(a[1].имя, b[1].имя));
+
+  let нарисовано = 0;
+  for (const [ключ, { имя, путь, записи }] of ряд) {
+    const sec = document.createElement('section');
+    sec.className = 'mix-group';
+    const head = document.createElement('div');
+    head.className = 'mix-head';
+    const h = document.createElement('h2');
+    h.className = 'mix-title';
+    h.textContent = имя;
+    const n = document.createElement('span');
+    n.className = 'chip-n';
+    n.textContent = записи.length;
+    h.appendChild(n);
+    head.appendChild(h);
+    // «всё по теме» — когда тема шире своей группы: что-то не показано или у неё есть подтемы
+    const глубже = путь && записи.some(e => bookCatPath(e).length > путь.length);
+    if (ключ.startsWith('n:') && (записи.length > MIX_GROUP_MAX || глубже)) {
+      const all = document.createElement('button');
+      all.type = 'button';
+      all.className = 'mix-all';
+      all.textContent = 'всё по теме ›';   // сколько всего — уже в заголовке темы
+      all.addEventListener('click', () => { settings.shelfCat = путь; saveSettings(); renderLibrary(); });
+      head.appendChild(all);
+    }
+    sec.appendChild(head);
+    const box = document.createElement('div');
+    box.className = 'artfeed';
+    const видно = mixPick(записи);
+    for (const e of видно) box.appendChild(articleItem(e, true));
+    нарисовано += видно.length;
+    sec.appendChild(box);
+    // у группы самого раздела и «без раздела» перейти глубже некуда — остальное раскрываем на месте
+    if (!ключ.startsWith('n:') && записи.length > видно.length) {
+      const ещё = document.createElement('button');
+      ещё.type = 'button';
+      ещё.className = 'mix-more';
+      ещё.textContent = `Показать ещё ${записи.length - видно.length}`;
+      ещё.addEventListener('click', () => {
+        box.innerHTML = '';
+        for (const e of записи) box.appendChild(articleItem(e, true));
+        ещё.remove();
+      });
+      sec.appendChild(ещё);
+    }
+    host.appendChild(sec);
+  }
+  shelfDrawn = нарисовано;
+}
+
 /* ===== адрес полки: вкладка, раздел и отбор — в адресной строке (SPEC 5.9) =====
    ?tab=articles&cat=fiqh-ibadat&read=none&tags=намаз&q=фатиха
    Зачем: ссылку на «Фикх, непрочитанное» можно сохранить в закладки или отправить, и она
    откроет тот же список. Раньше у полки был один адрес на всё.
    Правила:
-   — пишем в адрес только то, что отличается от обычного: «Книги» без отбора — чистый адрес;
+   — пишем в адрес только то, что отличается от обычного: общая полка без отбора — чистый адрес;
    — есть хоть один параметр полки — адрес задаёт её целиком, а чего в нём нет, то обычное
-     (вкладка «Книги», без раздела и отбора). Иначе ссылка «Фикх» открылась бы у другого
+     (общая полка, без раздела и отбора). Иначе ссылка «Фикх» открылась бы у другого
      человека с его фильтрами;
-   — чистый адрес при запуске — «полка, какой её оставили» (вкладка, раздел и фильтры лежат
+   — чистый адрес при запуске — «полка, какой её оставили» (раздел и фильтры лежат
      в settings; адрес запуска у установленной читалки всегда чистый). А на шаге по истории
      чистый адрес — «полка без отбора»: адрес каждой записи истории держим в актуальном виде
      (writeShelfUrl), и чистым он остаётся, только если отбора на ней не было;
@@ -6179,16 +6606,16 @@ function shelfUrl() {
   if (shelfForm !== 'any') p.set('form', shelfForm);
   for (const [key, vals] of facetsCanon()) for (const v of vals) p.append(key, v);
   if (shelfQuery) p.set('q', shelfQuery);
-  // вкладку называем, когда она не «Книги» или когда в адресе уже есть отбор: ссылка
-  // должна открывать тот же список, а не тот же отбор на чужой вкладке
+  // тип называем, только когда выбран отбор «Книги» или «Статьи»: общая полка — без tab
   const s = p.toString();
-  const tab = вид !== 'book' || s ? 'tab=' + (вид === 'article' ? 'articles' : 'books') : '';
+  const tab = вид === 'all' ? '' : 'tab=' + (вид === 'article' ? 'articles' : 'books');
   return location.pathname + (tab || s ? '?' + [tab, s].filter(Boolean).join('&') : '');
 }
 // состояние полки из адреса; false — адрес чистый, и полка остаётся какой была (запуск)
 function applyShelfUrl(params, изИстории = false) {
   if (!изИстории && !shelfParams().some(k => params.has(k))) return false;
-  settings.shelfKind = params.get('tab') === 'articles' ? 'article' : 'book';
+  // старые ссылки (до общей полки) с ?tab= открываются тем же списком — теперь как отбор
+  shelfType = params.get('tab') === 'articles' ? 'article' : params.get('tab') === 'books' ? 'book' : 'all';
   const cat = params.get('cat');
   const свой = Array.isArray(settings.shelfCat) ? settings.shelfCat : [];
   if (cat && taxById.has(cat)) settings.shelfCat = catPathNames(cat);
@@ -6203,10 +6630,10 @@ function applyShelfUrl(params, изИстории = false) {
   settings.shelfFacets = facets;
   shelfQuery = (params.get('q') || '').trim().slice(0, 200);
   shelfStatus = SHELF_READ.includes(params.get('read')) ? params.get('read') : 'all';
-  const вид = shelfKind();
-  shelfLen = вид === 'article' && SHELF_LEN.includes(params.get('len')) ? params.get('len') : 'any';
-  shelfForm = вид === 'article' && SHELF_FORM.includes(params.get('form')) ? params.get('form') : 'any';
-  shelfChipsOf = вид;   // чипы пришли из адреса для этой вкладки — renderLibrary их не сбросит
+  // по самому адресу, не по shelfKind(): каталог мог ещё не загрузиться, и статей «нет»
+  const статьи = shelfType === 'article';
+  shelfLen = статьи && SHELF_LEN.includes(params.get('len')) ? params.get('len') : 'any';
+  shelfForm = статьи && SHELF_FORM.includes(params.get('form')) ? params.get('form') : 'any';
   saveSettings();
   return true;
 }
@@ -6270,6 +6697,8 @@ function renderLibrary(opts = {}) {
 
   renderTree(); // боковое дерево навигации (в #cat-tree)
 
+  goalStripInto(stream);   // «Цель на день»: полоска над «Продолжить»; цель выключена — ничего
+
   // ряд «Продолжить»: начатое и не дочитанное, свежее — первым
   const начатые = [];
   for (const e of library) if (readState(e) === 'reading') начатые.push({ e, l: getLast(e.id) });
@@ -6279,48 +6708,26 @@ function renderLibrary(opts = {}) {
   // ── классификатор: дерево категорий + фасеты (по полям записи index.json) ──
   const cat = Array.isArray(settings.shelfCat) ? settings.shelfCat : (settings.shelfCat = []);
   const facets = (settings.shelfFacets && typeof settings.shelfFacets === 'object') ? settings.shelfFacets : (settings.shelfFacets = {});
-  /* Вкладки «Книги / Статьи» — тип записи. Рубрикатор, фильтры и поиск общие, вкладка
-     только отбирает, что показывать и в каком виде. Библиотека из записей одного типа
-     (например, чья-то копия без статей) вкладок не получает: выбирать не из чего. */
+  /* Тип записи — не вкладка, а отбор в ряду чипов (см. shelfType): по умолчанию на полке всё
+     вместе по темам. Отбор «Статьи» снимают — снимаются и чипы, которые есть только у статей. */
   const вид = shelfKind();
-  /* Чипы — про список одной вкладки. На другую попадают не только её кнопкой: подсказка
-     «Во вкладке … — N», возврат из записи другого типа. Отбор, пришедший следом, показал бы
-     там пустой список рядом с найденным. */
-  if (shelfChipsOf !== вид) { shelfStatus = 'all'; shelfLen = 'any'; shelfForm = 'any'; shelfChipsOf = вид; }
-  const типы = KINDS.filter(k => library.some(e => kindOf(e) === k.id));
-  if (типы.length > 1) {
-    const tabs = document.createElement('div');
-    tabs.className = 'kind-tabs';
-    tabs.setAttribute('role', 'tablist');
-    for (const k of типы) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'kind-tab' + (k.id === вид ? ' active' : '');
-      b.setAttribute('role', 'tab');
-      b.setAttribute('aria-selected', String(k.id === вид));
-      b.append(svgIco(k.ico), k.tab);
-      const n = document.createElement('span');
-      n.className = 'kind-n';
-      n.textContent = library.filter(e => kindOf(e) === k.id && entryInCat(e, cat)).length;
-      b.appendChild(n);
-      b.addEventListener('click', () => {
-        if (k.id === вид) return;
-        settings.shelfKind = k.id; saveSettings(); renderLibrary();
-      });
-      tabs.appendChild(b);
-    }
-    stream.appendChild(tabs);
-  }
+  if (вид !== 'article') { shelfLen = 'any'; shelfForm = 'any'; }
+  const типы = shelfTypes();
 
   /* Разделы чипами — для узкого экрана, где дерево разделов спрятано в меню (на широком оно
      стоит колонкой слева, и чипы скрыты стилем). Только верхний уровень и только разделы,
      где в этой вкладке что-то есть; глубже — по-прежнему через дерево. */
   const корни = taxNodes.filter(n => !n.parent)
-    .map(n => ({ n, сколько: library.filter(e => kindOf(e) === вид && bookCatPath(e)[0] === n.name).length }))
+    .map(n => ({ n, сколько: library.filter(e => ofType(e, вид) && bookCatPath(e)[0] === n.name).length }))
     .filter(x => x.сколько);
   if (корни.length > 1) {
     const sec = document.createElement('div');
     sec.className = 'sec-chips';
+    // «Все темы» первым: по макету тема — главный выбор на полке, и снять его должно быть чем
+    sec.appendChild(chipEl(kindMeta(вид).all, !cat.length, () => {
+      if (!cat.length) return;
+      settings.shelfCat = []; saveSettings(); renderLibrary();
+    }, library.filter(e => ofType(e, вид)).length));
     for (const { n, сколько } of корни) {
       const тут = cat[0] === n.name;              // выбран этот раздел или что-то в его глубине
       const ровно = тут && cat.length === 1;
@@ -6354,7 +6761,8 @@ function renderLibrary(opts = {}) {
   panel.appendChild(crumbs);
 
   // записи открытой вкладки в текущей ветке дерева
-  const underCat = library.filter(e => kindOf(e) === вид && entryInCat(e, cat));
+  const underCatAll = library.filter(e => entryInCat(e, cat));   // все типы — для чипов «Книги» и «Статьи»
+  const underCat = underCatAll.filter(e => ofType(e, вид));
 
   // навигация по подкатегориям — в боковом дереве (#cat-tree); фасеты — в нижней
   // панели фильтров (#filter-sheet). На основном экране остаётся только крошка.
@@ -6362,7 +6770,7 @@ function renderLibrary(opts = {}) {
 
   // переключатель видов (запоминается в settings.shelfView) — только у книг; статьи всегда лентой
   const bookView = ['covers', 'spines', 'list'].includes(settings.shelfView) ? settings.shelfView : (settings.shelfView = 'covers');
-  const view = вид === 'article' ? 'feed' : bookView;
+  const view = вид === 'article' ? 'feed' : вид === 'book' ? bookView : 'mixed';
 
   /* Панель полки: поиск, порядок, виды, счётчик. Строится ОДИН раз, а при вводе
      перерисовывается только список — иначе поле поиска пересоздавалось бы на каждой
@@ -6434,7 +6842,7 @@ function renderLibrary(opts = {}) {
 
   const sort = document.createElement('select');
   sort.className = 'shelf-sort';
-  sort.setAttribute('aria-label', вид === 'article' ? 'Порядок статей' : 'Порядок книг');
+  sort.setAttribute('aria-label', вид === 'article' ? 'Порядок статей' : вид === 'book' ? 'Порядок книг' : 'Порядок записей');
   for (const s of sortsFor(вид)) {
     const o = document.createElement('option');
     o.value = s.id; o.textContent = s.label;
@@ -6464,7 +6872,7 @@ function renderLibrary(opts = {}) {
   const count = document.createElement('span');
   count.className = 'shelf-count';
 
-  if (вид === 'article') sw.hidden = true;   // у ленты статей вид один
+  if (вид !== 'book') sw.hidden = true;   // обложки, корешки, список — только у книг; лента одна
   bar.append(поиск, sort, sw, filt, count);
   stream.appendChild(bar);
   updateFilterBadge();
@@ -6479,28 +6887,28 @@ function renderLibrary(opts = {}) {
 
   const paint = (минимум = 0) => {
     // всё, кроме чипов: раздел, фильтры, запрос — от этого списка считаются и числа на чипах
-    const основа = underCat.filter(e => entryMatchesFacets(e, facets) && entryMatchesQuery(e, shelfQuery));
-    drawChips(основа);
+    const основаВсе = underCatAll.filter(e => entryMatchesFacets(e, facets) && entryMatchesQuery(e, shelfQuery));
+    const основа = основаВсе.filter(e => ofType(e, вид));
+    drawChips(основа, основаВсе);
     const shown = sortShelf(основа.filter(entryMatchesChips), shelfSort(вид));
     // «показано из скольких» — иначе непонятно, фильтр отсёк или книг столько и есть
     count.textContent = shown.length === underCat.length
       ? `${underCat.length}`
       : `${shown.length} / ${underCat.length}`;
     body.innerHTML = '';
-    /* Запрос ищет в открытой вкладке, а нужное может лежать в соседней: искали статью,
-       стоя в «Книгах». Молча показать «ничего не нашлось» — значит соврать: говорим,
-       сколько нашлось там, и ведём туда с тем же запросом. */
-    if (shelfQuery) for (const k of типы) {
-      if (k.id === вид) continue;
-      const там = library.filter(e => kindOf(e) === k.id && entryInCat(e, cat)
-        && entryMatchesFacets(e, facets) && entryMatchesQuery(e, shelfQuery)).length;
-      if (!там) continue;
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'shelf-other';
-      b.textContent = `Во вкладке «${k.tab}» по этому запросу — ${там} ›`;
-      b.addEventListener('click', () => { settings.shelfKind = k.id; saveSettings(); renderLibrary(); });
-      body.appendChild(b);
+    /* Запрос ищет в выбранном типе, а нужное может быть другого: искали статью, стоя в отборе
+       «Книги». Молча показать «ничего не нашлось» — значит соврать: говорим, сколько нашлось
+       среди остальных, и снимаем отбор по типу одним касанием, с тем же запросом. */
+    if (shelfQuery && вид !== 'all') {
+      const там = основаВсе.filter(e => !ofType(e, вид)).length;
+      if (там) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'shelf-other';
+        b.textContent = `Ещё ${там} ${вид === 'book' ? 'среди статей' : 'среди книг'} по этому запросу ›`;
+        b.addEventListener('click', () => { shelfType = 'all'; renderLibrary(); });
+        body.appendChild(b);
+      }
     }
     /* Поле на полке ищет по названиям, авторам и темам — ответ мгновенный. А нужное слово
        могло быть в самом тексте: тот же запрос в одно касание уходит в общий поиск. Над
@@ -6527,7 +6935,9 @@ function renderLibrary(opts = {}) {
       body.appendChild(m);
       if (вТексте) body.appendChild(вТексте);
     } else {
-      renderBookList(shown, view, body, typeof минимум === 'number' ? минимум : 0);
+      const м = typeof минимум === 'number' ? минимум : 0;
+      if (view === 'mixed') renderMixed(shown, body, м);
+      else renderBookList(shown, view, body, м);
     }
     writeShelfUrlSoon();   // запрос и чипы меняют только список — адрес обновляем здесь же
   };
@@ -6544,10 +6954,19 @@ function renderLibrary(opts = {}) {
      считается по тому же списку, что и сам список (раздел, фильтры, запрос), с учётом
      соседней группы чипов и без своей — как счётчики в панели фильтров. Поэтому ряд
      перерисовывается вместе со списком (зовёт paint). */
-  const drawChips = основа => {
+  const drawChips = (основа, основаВсе = основа) => {
     const фокус = chipsRow.contains(document.activeElement) ? document.activeElement : null;
     chipsRow.innerHTML = '';
     const есть = [];
+    /* «Книги» и «Статьи» — первыми: это бывшие вкладки. Число — по всем типам с учётом
+       состояния чтения (длина и форма есть только у статей и при смене типа сбрасываются). */
+    if (типы.length > 1) {
+      const поТипу = основаВсе.filter(statusOk);
+      for (const k of типы) {
+        const n = поТипу.filter(e => kindOf(e) === k.id).length;
+        if ((n && n < поТипу.length) || вид === k.id) есть.push({ что: 'kind', id: k.id, имя: k.tab, n });
+      }
+    }
     // у каждой группы свой счёт: по соседним группам, без своей
     const поДлине = основа.filter(e => lenOk(e) && formOk(e));
     const поСостоянию = основа.filter(e => statusOk(e) && formOk(e));
@@ -6573,12 +6992,16 @@ function renderLibrary(opts = {}) {
       return;
     }
     chipsRow.appendChild(filt);
-    chipsRow.appendChild(chipEl('Все', shelfStatus === 'all' && shelfLen === 'any' && shelfForm === 'any', () => {
-      shelfStatus = 'all'; shelfLen = 'any'; shelfForm = 'any'; paint();
+    chipsRow.appendChild(chipEl('Все', вид === 'all' && shelfStatus === 'all' && shelfLen === 'any' && shelfForm === 'any', () => {
+      shelfStatus = 'all'; shelfLen = 'any'; shelfForm = 'any';
+      // тип меняет вид списка (обложки, лента, по темам) — тут нужна полка целиком, не только список
+      if (вид !== 'all') { shelfType = 'all'; renderLibrary(); } else paint();
     }));
     for (const ч of есть) {
-      const активен = ч.что === 'status' ? shelfStatus === ч.id : ч.что === 'form' ? shelfForm === ч.id : shelfLen === ч.id;
+      const активен = ч.что === 'kind' ? вид === ч.id
+        : ч.что === 'status' ? shelfStatus === ч.id : ч.что === 'form' ? shelfForm === ч.id : shelfLen === ч.id;
       chipsRow.appendChild(chipEl(ч.имя, активен, () => {
+        if (ч.что === 'kind') { shelfType = активен ? 'all' : ч.id; renderLibrary(); return; }
         // повторное нажатие снимает отбор — отдельной кнопки «сбросить» не нужно
         if (ч.что === 'status') shelfStatus = активен ? 'all' : ч.id;
         else if (ч.что === 'form') shelfForm = активен ? 'any' : ч.id;
@@ -6679,7 +7102,7 @@ async function renderBookInfo(entry) {
   const back = document.createElement('button');
   back.type = 'button';
   back.className = 'bookinfo-back';
-  back.textContent = '← ' + kindMeta(kindOf(entry)).all;
+  back.textContent = '← Библиотека';   // полка общая: вернуться — к ней, а не к «Всем книгам»
   back.addEventListener('click', () => { navPush(location.pathname); renderLibrary(); });
   stream.appendChild(back);
 
@@ -6803,6 +7226,8 @@ async function renderBookInfo(entry) {
 /* Уход из чтения (на полку, на карточку книги, в другую запись): поток статьи больше не
    отрисован, и её режим «одной страницей» не должен достаться следующей книге. */
 function leaveReading() {
+  // «Цель на день»: ушли из чтения — счёт встаёт; первым делом, пока streamOf цел и хвост засчитается
+  goalSync();
   singlePage = false;
   rzCache = null;     // разбор перечитаем при следующем открытии: его могли поправить
   articleShown = null;
@@ -6829,6 +7254,7 @@ async function openBook(entry, opts = {}) {
   staleChapters.clear();
   comicCache.clear();
   document.body.dataset.view = 'reading';
+  goalSync();   // «Цель на день»: открыт текст — пошёл счёт (если цель включена)
   syncTopbar();
   $('#chapter-title').textContent = 'Загрузка…';
   try {
@@ -6852,8 +7278,6 @@ async function openBook(entry, opts = {}) {
   /* Статья читается одной страницей. Комикс (`view: comic`) листается кадрами по главам —
      этот режим сильнее: статья-комикс остаётся комиксом. */
   singlePage = kindOf(entry) === 'article' && book.view !== 'comic';
-  // «домой» из записи ведёт на вкладку её типа: прочитал статью — вернулся к статьям
-  if (settings.shelfKind !== kindOf(entry)) { settings.shelfKind = kindOf(entry); saveSettings(); }
   if (!['both', ...book.languages, ...(book.languages.length > 1 ? book.languages.map(l => 'quiz:' + l) : [])].includes(settings.visibility)) settings.visibility = 'both';
   ensureFontDefaults();
   applyFonts();
@@ -7332,6 +7756,74 @@ function articleReact() {
   return box;
 }
 
+/* «Задать вопрос автору» — личные сообщения канала «Таухид» в Telegram (t.me/<канал>?direct,
+   core.telegram.org/api/links → Monoforum links). Оттуда вопрос сам попадает в «Ответы»
+   (~/projects/work/otvety, TG_КАНАЛЫ). Аккаунт не нужен, бэкенд тоже: это обычная ссылка.
+   Вписать готовый текст в такую ссылку Telegram не даёт (параметра text у неё нет), поэтому по
+   нажатию кладём в буфер название и адрес записи — читатель вставит их в начало вопроса,
+   и будет видно, о чём он спрашивает. Ссылка открывается сама, даже если буфер недоступен. */
+const ASK_CHANNEL = 'tewhiid';
+
+function askTelegram(e) {
+  const title = entryLabel(e);
+  const url = location.origin + location.pathname + '?book=' + encodeURIComponent(e.id);
+  const text = 'Вопрос по ' + (isBrief(e) ? 'ответу' : 'статье') + ' «' + title + '»\n' + url + '\n\n';
+  try {
+    if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+  } catch { /* буфер недоступен — ссылка всё равно откроется */ }
+}
+
+/* «Остался вопрос?» (30.11.2026, решение хозяина «всё через заметки»): вопрос — это заметка
+   ко всей статье (`whole: true`, без фрагмента) с уже стоящей галочкой «Отправить автору»;
+   ответ автора придёт под ней. Без аккаунта в окне заметки — вход через Google и запасной
+   путь в Telegram. Бэкенд не настроен — сразу Telegram, как было. */
+function articleAsk() {
+  const e = bookEntry;
+  if (!e || e.private || e.local || e.draft) return null;
+  const box = document.createElement('section');
+  box.className = 'art-react art-ask';
+  const q = document.createElement('span');
+  q.className = 'art-react-q';
+  q.textContent = 'Остался вопрос?';
+  const note = document.createElement('p');
+  note.className = 'art-ask-note';
+  if (backendReady()) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'react-btn';
+    icoLabel(b, 'help', 'Задать вопрос автору');
+    b.addEventListener('click', () => askAuthor(e));
+    note.textContent = 'Вопрос уйдёт автору заметкой к этой ' + (isBrief(e) ? 'записи' : 'статье')
+      + ', ответ придёт сюда же. Нужен вход через Google; без него — через Telegram.';
+    box.append(q, b, note);
+    return box;
+  }
+  const a = document.createElement('a');
+  a.className = 'react-btn';
+  a.href = 'https://t.me/' + ASK_CHANNEL + '?direct';
+  a.target = '_blank';
+  a.rel = 'noopener';
+  icoLabel(a, 'help', 'Задать вопрос автору');
+  note.textContent = 'Откроется Telegram — личные сообщения канала «Таухид». Ссылка на эту '
+    + (isBrief(e) ? 'запись' : 'статью') + ' скопируется: вставьте её в вопрос.';
+  a.addEventListener('click', () => askTelegram(e));
+  box.append(q, a, note);
+  return box;
+}
+
+function askAuthor(e) {
+  if (!book || bookId !== e.id) return;
+  const first = (pairsOf(0) || []).find(p => p.type === 'text');
+  const mark = {
+    id: newMarkId(), chapter: 0, sector: first ? first.id : 's001', lang: null,
+    start: null, end: null, color: null, note: '', tags: [],
+    text: 'Вопрос по ' + (isBrief(e) ? 'ответу' : 'статье') + ' «' + entryLabel(e) + '»',
+    page: null, ts: Date.now(), edited: 0, whole: true,
+  };
+  markList().push(mark);   // без saveSettings: пустой вопрос не должен уйти сверкой (см. dropEmptyAsk)
+  openMarkEditor(mark.id, { focusNote: true });
+}
+
 /* Устройство хозяина в счёт не идёт. Вошёл и стоит в списке тех, кому видна статистика, —
    значит, это он: запоминаем раз и навсегда (stat.me). Галочка в окне «Статистика» может
    вернуть устройство в счёт (stat.me = false) — тогда решение его, и здесь не трогаем. */
@@ -7397,14 +7889,7 @@ async function renderSiteStats() {
     источники[r.source] = (источники[r.source] || 0) + Number(r.opens || 0);
     поЗаписям.set(r.book_id, z);
   }
-  if (!итог.opens && !итог.useful) {
-    const p = document.createElement('p');
-    p.className = 'stat-note';
-    p.textContent = statDays ? 'За этот срок открытий не было.' : 'Пока ни одного открытия: счётчик включился недавно.';
-    body.appendChild(p);
-    return;
-  }
-  // четыре главных числа
+  // четыре главных числа — всегда, и с нулями: так видно, где появятся открытия и «Полезно»
   const tiles = document.createElement('div');
   tiles.className = 'ss-tiles';
   for (const [k, подпись] of [['opens', 'открытий'], ['readers', 'читателей'], ['finished', 'дочитали'], ['useful', '«Полезно»']]) {
@@ -7416,6 +7901,20 @@ async function renderSiteStats() {
     tiles.appendChild(t);
   }
   body.appendChild(tiles);
+  // своё устройство в счёт не идёт — иначе хозяин ищет в цифрах свои же нажатия
+  if (stat.me === true) {
+    const p = document.createElement('p');
+    p.className = 'stat-note';
+    p.textContent = 'Ваши открытия и «Полезно» с этого устройства сюда не попадают (галочка внизу окна).';
+    body.appendChild(p);
+  }
+  if (!итог.opens && !итог.useful) {
+    const p = document.createElement('p');
+    p.className = 'stat-note';
+    p.textContent = statDays ? 'За этот срок читатели ещё ничего не открывали.' : 'Читатели пока ничего не открывали: счётчик включился недавно.';
+    body.appendChild(p);
+    return;
+  }
 
   // по дням — столбики открытий
   if (Array.isArray(days) && days.length > 1) {
@@ -7494,6 +7993,7 @@ $('#ss-me').addEventListener('change', e => {
   stat.me = e.target.checked;
   statSave();
   toast(stat.me ? 'Это устройство не считается' : 'Открытия с этого устройства снова считаются');
+  renderSiteStats();   // пояснение над цифрами зависит от галочки
 });
 
 /* ===== АККАУНТ: заметки, сборники и место чтения на всех устройствах (30.11.2026) =====
@@ -7930,7 +8430,7 @@ function renderMarkShare(bid, m) {
   const e = library.find(b => b.id === bid);
   const mail = book && bid === bookId && book.feedbackEmail;
   row.hidden = !backendReady() && !mail;
-  box.checked = !!m.shared;
+  box.checked = !!m.shared || (m.whole && !m.note);   // новый вопрос автору — галочка уже стоит
   hint.innerHTML = '';
   const signed = signedInNow();
   box.disabled = !signed;
@@ -7949,6 +8449,14 @@ function renderMarkShare(bid, m) {
       b.textContent = 'Или написать письмом';
       b.addEventListener('click', () => mailMark(bid, m));
       hint.append(' ', b);
+    } else if (m.whole && e && !e.private && !e.local) {
+      const a = document.createElement('a');
+      a.className = 'link-btn';
+      a.href = 'https://t.me/' + ASK_CHANNEL + '?direct';
+      a.target = '_blank'; a.rel = 'noopener';
+      a.textContent = 'Или спросить в Telegram';
+      a.addEventListener('click', () => askTelegram(e));
+      hint.append(' ', a);
     }
   } else {
     hint.textContent = 'Автор увидит выделенный фрагмент, место в ' + (e && kindOf(e) === 'article' ? 'статье' : 'книге')
