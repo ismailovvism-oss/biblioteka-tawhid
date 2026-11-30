@@ -10,8 +10,8 @@
 --   • заметку с галочкой «Отправить автору» — ещё и редактор этой книги (хозяин — все книги);
 --   • ответ редактора («принято / отклонено» + текст) — редактор и сам читатель;
 --   • список заблокированных — только редакторы.
--- Лимиты (держит база, не читалка): 20 поделённых заметок в сутки, заметка до 2000 знаков,
--- не больше 20 000 пометок у читателя. Заблокированный ведёт свои заметки, но поделиться не может.
+-- Лимиты (держит база, не читалка): 20 отправленных автору заметок в сутки, отправленная
+-- заметка до 2000 знаков (своя, для себя, — длиннее можно), не больше 20 000 пометок у читателя. Заблокированный ведёт свои заметки, но поделиться не может.
 
 -- ── Редакторы: кому приходят поделённые заметки ──────────────────────────────
 -- book_id = '*' — все книги библиотеки (хозяин); иначе id одной книги.
@@ -34,6 +34,18 @@ $$;
 create or replace function public.is_any_note_editor()
 returns boolean language sql stable security definer set search_path = '' as $$
   select exists (select 1 from public.note_editors e where e.user_id = auth.uid())
+$$;
+-- редактор всех книг (хозяин): только он блокирует читателей — блокировка действует на всю библиотеку
+create or replace function public.is_owner_editor()
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.note_editors e where e.user_id = auth.uid() and e.book_id = '*')
+$$;
+-- ответить можно только на отправленную автору, не удалённую заметку
+create or replace function public.mark_is_shared(p_user uuid, p_book text, p_mark text)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.user_marks m
+                 where m.user_id = p_user and m.book_id = p_book and m.mark_id = p_mark
+                   and m.shared and not m.deleted)
 $$;
 
 -- ── Заблокированные читатели ─────────────────────────────────────────────────
@@ -121,7 +133,8 @@ create policy note_editors_self on public.note_editors for select using (user_id
 
 drop policy if exists note_blocked_editors on public.note_blocked;
 create policy note_blocked_editors on public.note_blocked
-  for all using (public.is_any_note_editor()) with check (public.is_any_note_editor());
+  for all using (public.is_owner_editor())
+  with check (public.is_owner_editor() and blocked_by = auth.uid() and user_id <> auth.uid());
 
 -- своё — всегда; чужое — только поделённое, не удалённое, по книге, где ты редактор,
 -- и не от заблокированного
@@ -138,11 +151,12 @@ create policy mark_reviews_read on public.mark_reviews for select using (
 );
 drop policy if exists mark_reviews_write on public.mark_reviews;
 create policy mark_reviews_write on public.mark_reviews for insert with check (
-  public.is_note_editor(book_id) and reviewer = auth.uid()
+  public.is_note_editor(book_id) and reviewer = auth.uid() and public.mark_is_shared(user_id, book_id, mark_id)
 );
 drop policy if exists mark_reviews_update on public.mark_reviews;
 create policy mark_reviews_update on public.mark_reviews for update
-  using (public.is_note_editor(book_id)) with check (public.is_note_editor(book_id) and reviewer = auth.uid());
+  using (public.is_note_editor(book_id))
+  with check (public.is_note_editor(book_id) and reviewer = auth.uid() and public.mark_is_shared(user_id, book_id, mark_id));
 drop policy if exists mark_reviews_delete on public.mark_reviews;
 create policy mark_reviews_delete on public.mark_reviews for delete using (public.is_note_editor(book_id));
 
@@ -153,7 +167,7 @@ create policy user_state_self on public.user_state
 -- ── Запись пометок: одна функция, в ней же лимиты ────────────────────────────
 -- p_rows: [{ book, id, edited, deleted, data }]. Строка записывается, только если её версия
 -- (edited) новее той, что уже лежит: устройство, долго бывшее без сети, не затрёт свежую правку.
--- Ответ: [{ book, id, status: ok|stale|error, refused?: blocked|limit_shared, error? }].
+-- Ответ: [{ book, id, status: ok|stale|error, refused?: blocked|limit_shared|note_too_long, error? }].
 -- Ошибка одной строки не роняет остальные: синхронизация не должна вставать из-за одной заметки.
 create or replace function public.marks_push(p_rows jsonb)
 returns jsonb language plpgsql security definer set search_path = '' as $$
@@ -189,12 +203,8 @@ begin
     v_ed   := (r ->> 'edited')::bigint;
     v_del  := coalesce(r -> 'deleted', 'false'::jsonb) = 'true'::jsonb;
     v_data := case when v_del then '{}'::jsonb else coalesce(r -> 'data', '{}'::jsonb) end;
-    if jsonb_typeof(v_data) <> 'object' or pg_column_size(v_data) > 16000 then
+    if jsonb_typeof(v_data) <> 'object' or pg_column_size(v_data) > 64000 then
       res := res || jsonb_build_object('book', v_book, 'id', v_id, 'status', 'error', 'error', 'too_big');
-      continue;
-    end if;
-    if char_length(coalesce(v_data ->> 'note', '')) > 2000 then
-      res := res || jsonb_build_object('book', v_book, 'id', v_id, 'status', 'error', 'error', 'note_too_long');
       continue;
     end if;
     v_shared := not v_del and coalesce(v_data -> 'shared', 'false'::jsonb) = 'true'::jsonb;
@@ -206,7 +216,14 @@ begin
       res := res || jsonb_build_object('book', v_book, 'id', v_id, 'status', 'stale');
       continue;
     end if;
-    if not have and not v_del then
+    -- удаление того, чего в аккаунте нет, — записывать нечего (иначе надгробиями можно
+    -- раздувать таблицу без всякого лимита)
+    if not have and v_del then
+      res := res || jsonb_build_object('book', v_book, 'id', v_id, 'status', 'ok');
+      continue;
+    end if;
+    -- новая пометка или возвращённая из удалённых — под общий потолок
+    if not v_del and (not have or cur.deleted) then
       select count(*) into n from public.user_marks where user_id = me and not deleted;
       if n >= 20000 then
         res := res || jsonb_build_object('book', v_book, 'id', v_id, 'status', 'error', 'error', 'limit_total');
@@ -217,7 +234,10 @@ begin
     -- впервые отправлена автору: проверить блокировку и лимит в сутки. Счёт — по shared_at,
     -- который при снятии галочки не стирается: «отправил-убрал-отправил» лимит не обходит.
     refused := null;
-    if v_shared and not (have and cur.shared) then
+    -- автору уходит заметка до 2000 знаков; длиннее — сохраняется, но не отправляется
+    if v_shared and char_length(coalesce(v_data ->> 'note', '')) > 2000 then
+      v_shared := false; refused := 'note_too_long';
+    elsif v_shared and not (have and cur.shared) then
       if blocked then
         v_shared := false; refused := 'blocked';
       elsif not (have and cur.shared_at is not null) then
@@ -250,14 +270,16 @@ end $$;
 
 revoke all on function public.marks_push(jsonb) from public, anon, authenticated;
 grant execute on function public.marks_push(jsonb) to authenticated;
-revoke all on function public.is_note_editor(text) from public, anon;
-revoke all on function public.is_any_note_editor() from public, anon;
-grant execute on function public.is_note_editor(text), public.is_any_note_editor() to authenticated;
+revoke all on function public.is_note_editor(text), public.is_any_note_editor(), public.is_owner_editor(),
+              public.mark_is_shared(uuid, text, text) from public, anon;
+grant execute on function public.is_note_editor(text), public.is_any_note_editor(), public.is_owner_editor(),
+              public.mark_is_shared(uuid, text, text) to authenticated;
 
 -- ── Хозяин — редактор всех книг ──────────────────────────────────────────────
--- Тот же, кто видит статистику (stat_admins), а нет её — самый первый аккаунт проекта.
--- Только пока список пуст: повторный запуск никого не добавит и не вернёт убранного.
--- Не ваша почта ниже — выполните отдельно (подставив адрес):
+-- Тот же, кто видит статистику (stat_admins). «Самого первого аккаунта» здесь нет намеренно:
+-- регистрация открыта, и первым мог оказаться посторонний. Только пока список пуст:
+-- повторный запуск никого не добавит и не вернёт убранного.
+-- Внизу пусто или не ваша почта — выполните отдельно (подставив адрес):
 --   delete from public.note_editors;
 --   insert into public.note_editors (user_id, book_id) select id, '*' from auth.users where email = 'ваша@почта';
 do $$
@@ -267,11 +289,9 @@ begin
     execute 'insert into public.note_editors (user_id, book_id)
              select user_id, ''*'' from public.stat_admins order by user_id limit 1';
   end if;
-  if not exists (select 1 from public.note_editors) then
-    insert into public.note_editors (user_id, book_id)
-    select id, '*' from auth.users order by created_at limit 1;
-  end if;
 end $$;
 
-select u.email as "заметки читателей приходят", e.book_id as "по книгам"
-from public.note_editors e join auth.users u on u.id = e.user_id;
+select coalesce((select string_agg(u.email || ' (' || e.book_id || ')', ', ')
+                 from public.note_editors e join auth.users u on u.id = e.user_id),
+                'НИКОМУ — впишите свою почту: insert into public.note_editors (user_id, book_id) select id, ''*'' from auth.users where email = ''ваша@почта'';')
+  as "заметки читателей приходят";

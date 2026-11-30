@@ -56,8 +56,11 @@ create or replace function public.is_book_owner(p_book text)
 returns boolean language sql stable security definer set search_path = '' as $$
   select exists (select 1 from public.books b where b.id = p_book and b.owner = auth.uid())
 $$;
+-- book_open_to_me зовут политики books и бакета, а их читает и аноним: без права на вызов его
+-- запрос упал бы «permission denied» вместо пустого ответа. Для анонима почты нет — ответ false.
 revoke all on function public.book_open_to_me(text), public.is_book_owner(text) from public, anon;
-grant execute on function public.book_open_to_me(text), public.is_book_owner(text) to authenticated;
+grant execute on function public.book_open_to_me(text) to anon, authenticated;
+grant execute on function public.is_book_owner(text) to authenticated;
 
 -- ── Подписки (фаза 3; сейчас только схема, наполняется вебхуком под service_role) ────
 create table if not exists public.subscriptions (

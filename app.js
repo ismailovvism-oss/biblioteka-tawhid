@@ -95,10 +95,12 @@ const FONT_CHOICES = {
 const LANG_NAMES = { ar: 'Арабский', ru: 'Русский', en: 'Английский', fa: 'Фарси', tr: 'Турецкий' };
 const langName = l => LANG_NAMES[l] || l.toUpperCase();
 
+let settingsBroken = false;   // настройки не прочитались — сверка не должна счесть пропавшее удалённым
 function loadSettings() {
   try {
     return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
   } catch {
+    settingsBroken = true;
     return Object.assign({}, DEFAULTS);
   }
 }
@@ -2322,7 +2324,8 @@ function saveMarkEditor(keepOpen) {
   if (!editingMark) return;
   const m = findMark(editingMark.id, editingMark.book);
   if (!m) return;
-  m.note = $('#mark-note').value.trim().slice(0, NOTE_MAX);
+  m.note = $('#mark-note').value.trim();
+  if (m.note.length > NOTE_MAX && $('#mark-shared').checked) toast(`Автору уходит заметка до ${NOTE_MAX} знаков — эта длиннее и останется у вас`);
   const share = $('#mark-shared');
   if (!share.disabled && !!m.shared !== share.checked) {
     if (share.checked) m.shared = true; else delete m.shared;
@@ -4306,6 +4309,7 @@ function importSettings(file) {
     try { data = JSON.parse(reader.result); } catch { toast('Не удалось прочитать файл'); return; }
     if (!data || typeof data !== 'object') { toast('Файл не похож на резервную копию'); return; }
     Object.assign(settings, data);
+    syncForgetSeen();   // копия заменила пометки: отсутствующее в ней — не «удалённое», в аккаунте оно цело
     saveSettings();
     applyTheme();
     applyLayout();
@@ -7520,7 +7524,16 @@ const NOTE_MAX = 2000;   // как в базе (marks_push)
 function loadSyncMeta() {
   try { return JSON.parse(localStorage.getItem(SYNC_KEY) || 'null') || {}; } catch { return {}; }
 }
-var syncMeta = loadSyncMeta();   // { uid, marks:{книга/id:{v,h,err?}}, colls:{id:{v,h}}, pullAt, replyAt, stateH, replies:{книга/id:{status,reply,at,seen?}} }
+var syncMeta = loadSyncMeta();
+/* Пометки на устройстве заменились целиком (загрузили резервную копию, настройки не прочитались):
+   забываем, что было сверено, — иначе всё, чего нет в копии, ушло бы в аккаунт как удалённое.
+   Следующая сверка отдаст своё (сервер оставит более новое) и заберёт всё из аккаунта заново. */
+function syncForgetSeen() {
+  syncMeta = { uid: syncMeta.uid, marks: {}, colls: {}, replies: syncMeta.replies || {}, repliesPolled: syncMeta.repliesPolled };
+  saveSyncMeta();
+  if (typeof syncFlags === 'object' && syncFlags) syncFlags.full = true;
+}
+if (settingsBroken) syncForgetSeen();   // { uid, marks:{книга/id:{v,h,err?}}, colls:{id:{v,h}}, pullAt, replyAt, stateH, replies:{книга/id:{status,reply,at,seen?}} }
 function saveSyncMeta() {
   try { localStorage.setItem(SYNC_KEY, JSON.stringify(syncMeta)); } catch { /* приватный режим */ }
 }
@@ -7613,9 +7626,13 @@ function adoptAccount(uid) {
     }
     const wasC = syncMeta.colls || {};
     settings.collections = (settings.collections || []).filter(c => !wasC[c.id]);
-    if (syncMeta.stateH) settings.last = {};
+    // место чтения: убираем сверенное прежним аккаунтом, прочитанное после — оставляем
+    const до = syncMeta.stateAt || 0;
+    for (const id of Object.keys(settings.last || {})) if (lastTs(settings.last[id]) <= до) delete settings.last[id];
     settings.collTombs = {};
   }
+  inboxRows = [];
+  editorKnown = null;
   syncMeta = { uid, marks: {}, colls: {}, replies: {} };
   saveSyncMeta();
   saveSettings(true);
@@ -7650,7 +7667,7 @@ function dirtyMarks(now) {
 const PUSH_NOTES = {
   blocked: 'Отправлять заметки автору вам сейчас недоступно. Заметка сохранена у вас.',
   limit_shared: 'Сегодня автору уже отправлено 20 заметок — это предел на сутки. Заметка сохранена у вас; отправьте её завтра.',
-  note_too_long: `Заметка длиннее ${NOTE_MAX} знаков и в аккаунт не сохранилась — сократите её.`,
+  note_too_long: `Заметка длиннее ${NOTE_MAX} знаков: она сохранена у вас, но автору не отправлена — сократите её.`,
   limit_total: 'В аккаунте уже 20 000 пометок — новые хранятся только на этом устройстве.',
   too_big: 'Пометка слишком большая и в аккаунт не сохранилась.',
 };
@@ -7746,7 +7763,7 @@ function applyPulledMark(row) {
 
 /* ── ответы автора на мои заметки ── */
 async function pullReplies(uid) {
-  const first = !syncMeta.replyAt;
+  const first = !syncMeta.repliesPolled;
   const rows = await SB.rest('mark_reviews?select=book_id,mark_id,status,reply,updated_at'
     + '&user_id=eq.' + encodeURIComponent(uid)
     + (syncMeta.replyAt ? '&updated_at=gt.' + encodeURIComponent(syncMeta.replyAt) : '')
@@ -7759,6 +7776,7 @@ async function pullReplies(uid) {
     if (!syncMeta.replyAt || r.updated_at > syncMeta.replyAt) syncMeta.replyAt = r.updated_at;
     fresh++;
   }
+  syncMeta.repliesPolled = true;
   return first ? 0 : fresh;   // при самой первой сверке старые ответы — не новость
 }
 const replyOf = (bid, id) => (syncMeta.replies || {})[markKey(bid, id)] || null;
@@ -7769,7 +7787,8 @@ function stampCollections(now) {
   const tombs = settings.collTombs || (settings.collTombs = {});
   const here = new Set();
   for (const c of settings.collections || []) {
-    if (!c || !c.id) continue;
+    if (!c) continue;
+    if (!c.id) c.id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);   // старые данные
     here.add(c.id);
     const s = seen[c.id];
     if (s && s.h === collHash(c)) continue;
@@ -7818,26 +7837,48 @@ async function syncState(uid, pull) {
   stampCollections(Date.now());
   const hLocal = hashStr(stableStr(stateLocal()));
   if (!pull && hLocal === syncMeta.stateH) return false;
-  const rows = await SB.rest('user_state?select=data&user_id=eq.' + encodeURIComponent(uid));
-  const remote = Array.isArray(rows) && rows[0] && rows[0].data ? rows[0].data : {};
-  const merged = mergeState(stateLocal(), remote);
-  const hMerged = hashStr(stableStr(merged));
-  if (hMerged !== hashStr(stableStr(remote))) {
-    await SB.rest('user_state?on_conflict=user_id', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify({ user_id: uid, data: merged }),
-    });
+  /* Запись условная: «если строка всё ещё та, что я прочёл» (updated_at). Два устройства,
+     сверяющиеся одновременно, иначе затирали бы друг другу место чтения. Не вышло —
+     читаем заново и сливаем ещё раз. */
+  let merged = null, remote = {};
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const rows = await SB.rest('user_state?select=data,updated_at&user_id=eq.' + encodeURIComponent(uid));
+    const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
+    remote = row && row.data ? row.data : {};
+    merged = mergeState(stateLocal(), remote);
+    if (hashStr(stableStr(merged)) === hashStr(stableStr(remote))) break;   // писать нечего
+    const body = JSON.stringify({ user_id: uid, data: merged });
+    if (row) {
+      const upd = await SB.rest('user_state?user_id=eq.' + encodeURIComponent(uid)
+        + '&updated_at=eq.' + encodeURIComponent(row.updated_at), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+        body,
+      });
+      if (Array.isArray(upd) && upd.length) break;
+    } else {
+      const ins = await SB.rest('user_state?on_conflict=user_id', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates,return=representation' },
+        body,
+      });
+      if (Array.isArray(ins) && ins.length) break;
+    }
+    merged = null;
   }
+  if (!merged) throw new Error('место чтения и сборники не записались — другое устройство писало одновременно');
   // пока шёл запрос, читатель мог листать дальше — сливаем ещё раз со свежим своим
   const now = mergeState(stateLocal(), merged);
   settings.last = now.last;
   settings.collections = now.collections;
   settings.collTombs = now.collTombs;
+  /* «Сверено» — то, что ушло в аккаунт (merged), а не свежее своё: правка, сделанная пока шёл
+     запрос, должна остаться несверенной и уйти следующей сверкой. */
   syncMeta.colls = {};
-  for (const c of settings.collections) syncMeta.colls[c.id] = { v: c.edited || c.ts || 0, h: collHash(c) };
-  syncMeta.stateH = hashStr(stableStr(stateLocal()));
-  return hMerged !== hLocal;
+  for (const c of merged.collections) syncMeta.colls[c.id] = { v: c.edited || c.ts || 0, h: collHash(c) };
+  syncMeta.stateH = hashStr(stableStr(merged));
+  syncMeta.stateAt = Date.now();
+  return hashStr(stableStr(now)) !== hLocal;
 }
 
 /* Пришло с другого устройства — показать, не дёргая читающего. */
@@ -7863,6 +7904,19 @@ function renderSyncLine() {
     + new Date(syncFlags.lastOk).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) + '.';
   else line.textContent = 'Заметки, сборники и место чтения хранятся в аккаунте и видны на всех ваших устройствах.';
 }
+
+/* Другая вкладка этой же читалки записала пометки или отметки сверки — подхватываем, иначе
+   эта вкладка следующей записью вернула бы старое, а сверка сочла бы пропавшее удалённым. */
+window.addEventListener('storage', e => {
+  if (e.key === SYNC_KEY) syncMeta = loadSyncMeta();
+  else if (e.key === SETTINGS_KEY && e.newValue) {
+    try {
+      const d = JSON.parse(e.newValue);
+      for (const k of ['marks', 'collections', 'last', 'collTombs']) if (d[k] !== undefined) settings[k] = d[k];
+      if (book) { repaintMarks(); applyMarks(); updateBookmarkBtn(); buildMarkPanel(); }
+    } catch { /* чужая запись не разобралась — живём своей */ }
+  }
+});
 
 // вернулись на вкладку или появилась сеть — забрать то, что записали на другом устройстве
 document.addEventListener('visibilitychange', () => {
@@ -7934,8 +7988,12 @@ function mailMark(bid, m) {
   location.href = `mailto:${book.feedbackEmail}?subject=${encodeURIComponent('Заметка: ' + pickTitle(book.title))}&body=${encodeURIComponent(body)}`;
 }
 
+/* Возврат после входа — на голый адрес читалки (он в Redirect URLs проекта), а место
+   (?book=…) помним до возврата: адрес с параметрами Supabase мог бы не пустить. */
+const AUTH_BACK = 'chitalka:auth-back';
 function googleSignIn() {
-  try { SB.signInWith('google', location.origin + location.pathname + location.search); }
+  try { sessionStorage.setItem(AUTH_BACK, location.search); } catch { /* не страшно */ }
+  try { SB.signInWith('google', location.origin + location.pathname); }
   catch (err) { toast('Вход недоступен: ' + err.message); }
 }
 
@@ -7955,9 +8013,18 @@ async function isNoteEditor() {
 }
 
 async function loadInbox() {
-  const rows = await SB.rest('user_marks?select=user_id,book_id,mark_id,data,author_email,author_name,shared_at,updated_at,'
-    + 'mark_reviews(status,reply,updated_at)&shared=is.true&deleted=is.false&order=shared_at.desc.nullslast&limit=1000');
-  inboxRows = (Array.isArray(rows) ? rows : []).map(r => {
+  const me = await SB.currentUser();
+  let rows = [];
+  for (let offset = 0; offset < 20000; offset += 1000) {
+    const part = await SB.rest('user_marks?select=user_id,book_id,mark_id,data,author_email,author_name,shared_at,updated_at,'
+      + 'mark_reviews(status,reply,updated_at)&shared=is.true&deleted=is.false'
+      + (me && me.id ? '&user_id=neq.' + encodeURIComponent(me.id) : '')   // свои отправленные — не «входящие»
+      + '&order=shared_at.desc.nullslast,mark_id.asc&limit=1000&offset=' + offset);
+    if (!Array.isArray(part)) break;
+    rows = rows.concat(part);
+    if (part.length < 1000) break;
+  }
+  inboxRows = rows.map(r => {
     const rv = Array.isArray(r.mark_reviews) ? r.mark_reviews[0] : r.mark_reviews;
     return Object.assign(r, { review: rv || null });
   });
@@ -8061,7 +8128,10 @@ function inboxItem(r) {
       });
       r.review = { status, reply: reply.value.trim() };
       toast(status === 'rejected' ? 'Отмечено: не принято' : 'Отмечено: принято');
-      renderInbox();
+      // перерисовать только эту карточку: в соседних могут быть недописанные ответы
+      li.replaceWith(inboxItem(r));
+      const n = inboxRows.filter(x => !x.review).length;
+      $('#inbox-count').textContent = n ? `· новых ${n}` : '';
     } catch (err) { toast('Не сохранилось: ' + err.message); }
   };
   btn('Принять', 'on', () => answer('accepted'));
@@ -8071,8 +8141,11 @@ function inboxItem(r) {
     if (!запись) { toast('Этой книги нет на вашей полке'); return; }
     $('#inbox').hidden = true;
     consumeOverlayMark();
-    navPush('?book=' + encodeURIComponent(r.book_id));
-    openBook(запись, { chapter: m.chapter, sector: m.sector });
+    // адрес — после шага назад от закрытой панели, иначе он съест новый адрес (как в поиске)
+    settleBack().then(() => {
+      navPush('?book=' + encodeURIComponent(r.book_id));
+      openBook(запись, { chapter: m.chapter, sector: m.sector });
+    });
   });
   if (r.user_id !== (syncMeta.uid || '')) {
     btn('Заблокировать', 'inbox-block', async () => {
@@ -8221,6 +8294,14 @@ async function init() {
   // возврат по магик-линку: токены прилетают в hash — снять их до разбора маршрута
   let authBack = null;
   if (backendReady()) { try { authBack = SB.consumeAuthCallback(); } catch { /* не мешаем старту */ } }
+  // вернулись с входа через Google — на то место, откуда уходили
+  if (authBack) {
+    try {
+      const было = sessionStorage.getItem(AUTH_BACK);
+      sessionStorage.removeItem(AUTH_BACK);
+      if (было && было.startsWith('?') && !location.search) history.replaceState(null, '', location.pathname + было);
+    } catch { /* без sessionStorage — откроется полка */ }
+  }
   try {
     // реестр и дерево разделов друг от друга не зависят — тянем разом, а не по очереди
     const [idxText, taxText] = await Promise.all([
