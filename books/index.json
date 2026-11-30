@@ -516,6 +516,35 @@
       }
     },
     {
+      "id": "dva-goda",
+      "base": "books/dva-goda/",
+      "title": {
+        "ru": "Два года каникул"
+      },
+      "category": "misc",
+      "progress": "ready",
+      "genre": [
+        "Роман"
+      ],
+      "authors": [
+        "Жюль Верн"
+      ],
+      "langs": [
+        "ru"
+      ],
+      "tags": [
+        "приключения",
+        "детям"
+      ],
+      "era": "Современность",
+      "cover": "books/dva-goda/cover.jpg",
+      "thumb": "books/dva-goda/cover-thumb.jpg",
+      "counts": {
+        "chapters": 30,
+        "words": 59217
+      }
+    },
+    {
       "id": "tazkar",
       "base": "books/tazkar/",
       "title": {
