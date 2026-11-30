@@ -1990,6 +1990,24 @@ body:not([data-view="reading"]) #btn-comic { display: none; }
 }
 .art-thumb img, .art-thumb .cover-gen { display: block; width: 100%; height: 100%; object-fit: cover; }
 .art-thumb .cover-gen { display: flex; font-size: 0.46rem; padding: 0.25rem; gap: 0.15rem; }
+/* Книга на общей полке — крупнее статьи и «книжкой»: корешок, блик и тень, как на деревянной
+   полке (хозяин 30.11.2026: «Крупнее в списке»). Список остаётся один, а книгу видно сразу. */
+.art-card.is-book .art-thumb {
+  position: relative;
+  width: 100px;
+  border-radius: 2px 5px 5px 2px;
+  box-shadow: -2px 2px 0 rgba(0, 0, 0, 0.10), 2px 4px 10px rgba(0, 0, 0, 0.28);
+}
+.art-card.is-book .art-thumb::before {   /* блик у корешка */
+  content: '';
+  position: absolute;
+  left: 4px; top: 0; bottom: 0;
+  width: 3px;
+  background: rgba(255, 255, 255, 0.28);
+  z-index: 2;
+  pointer-events: none;
+}
+.art-card.is-book .art-thumb .cover-gen { font-size: 0.66rem; padding: 0.4rem; }
 .art-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 0.28rem; }
 .art-card-title { font-size: 1.14rem; font-weight: bold; line-height: 1.28; text-wrap: balance; }
 .art-desc {
@@ -2028,6 +2046,7 @@ body:not([data-view="reading"]) #btn-comic { display: none; }
 @media (min-width: 600px) {
   .art-card { gap: 1.15rem; padding: 1.1rem 0.5rem; }
   .art-thumb { width: 74px; }
+  .art-card.is-book .art-thumb { width: 120px; }
   .art-card-title { font-size: 1.22rem; }
   .art-desc { -webkit-line-clamp: 3; }
 }
