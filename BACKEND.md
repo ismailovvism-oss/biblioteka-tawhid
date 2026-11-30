@@ -224,6 +224,16 @@ library = staticLibrary                      // books/index.json, как ран�
 - Открытая регистрация не открывает книг: посторонний аккаунт видит то же, что аноним, плюс
   свои заметки. Регистрация по почте с паролем в обход читалки упирается в «Confirm email»
   (оставить включённым). Настройка по шагам — `supabase/README.md`.
+- **Где ключ (30.11.2026):** Google Cloud, аккаунт ismailoffism@gmail.com, проект
+  `biblioteka-tawhid-516308`, Google Auth Platform → Clients → «Web client 1»; секрет — только
+  в Supabase (Authentication → Providers → Google), больше нигде. Потерян — выпустить новый там же.
+- **Тестовый режим.** Пока приложение Google в статусе *Testing*, войти могут только адреса из
+  Audience → Test users (ismailoffism, ismailovvism). Для всех — ссылка на `privacy.html` в
+  Branding и Audience → *Publish app* (проверки Google для имени и почты не нужно). Окно Google
+  пишет «cbcyrfqclhlunfdjxxav.supabase.co» вместо названия — так на бесплатном Supabase без своего
+  домена входа.
+- **`privacy.html`** — политика конфиденциальности, отдельная страница без `app.js`. Меняешь, что
+  хранит читалка (таблицы, счётчик, перевод), — поправь и её.
 
 ## Заметки в аккаунте (30.11.2026)
 

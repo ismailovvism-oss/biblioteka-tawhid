@@ -36,8 +36,10 @@ Edge Function + вебхук платёжки). Статусы — в табли
 заметку можно отправить автору (хозяину). Настройка — один раз, делает хозяин:
 
 1. **Google Cloud Console** (console.cloud.google.com) → создать проект «Библиотека Таухид».
-2. **APIs & Services → OAuth consent screen:** тип *External*, название приложения, почта
-   поддержки; опубликовать (*Publish app*), иначе войти смогут только тестовые адреса.
+2. **Google Auth Platform → Branding / Audience:** тип *External*, название приложения, почта
+   поддержки, домены `tawhiid.com` и `<проект>.supabase.co`, домашняя страница и ссылка на
+   `https://tawhiid.com/kutub/privacy.html`; затем Audience → *Publish app* — без этого (и без
+   ссылки на политику кнопка неактивна) войти смогут только адреса из Test users.
 3. **APIs & Services → Credentials → Create credentials → OAuth client ID:** тип *Web
    application*; в **Authorized redirect URIs** — `https://<проект>.supabase.co/auth/v1/callback`
    (точный адрес показывает Supabase на шаге 4). Скопировать *Client ID* и *Client secret*.
