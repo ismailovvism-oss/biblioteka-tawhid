@@ -30,6 +30,7 @@ const DEFAULTS = {
   shelfFacets: {},     // активные фасеты: { langs:[], authors:[], era:[], tags:[] }
   last: {},            // bookId → { chapter, sector, page, ts }
   readDays: [],        // ['YYYY-MM-DD', …] — дни, когда что-то читали
+  dailyGoal: 0,        // цель на день, минут: 0 — выключена; 5/10/15/20/30 (блок «ЦЕЛЬ НА ДЕНЬ»)
   mtProvider: 'mymemory',  // последний выбранный движок машинного перевода
   mtModel: '',             // модель OpenRouter (id из его каталога); ключ — НЕ здесь, см. translate.js
   mtPrompt: 'plain',       // выбранный промпт перевода (id встроенного или своего)
@@ -1060,6 +1061,7 @@ function updatePageIndicator() {
 
 let scrollTick = false;
 function queueActive() {
+  if (goalTimer) goalAct = Date.now();   // «Цель на день»: прокрутка — действие читателя; цель выключена — таймера нет
   if (scrollTick) return;
   scrollTick = true;
   requestAnimationFrame(() => { scrollTick = false; updateActive(); });
@@ -4255,6 +4257,7 @@ function syncSettingControls() {
   $('#set-hl').value = settings.hlActive || 'auto';
   $('#set-order').value = settings.swap ? '1' : '0';
   $('#set-align').value = settings.align;
+  $('#set-goal').value = String(goalMin());
   $('#set-debug').checked = settings.debug;
 }
 
@@ -4293,7 +4296,7 @@ function bindSettings() {
 
 /* ===== резервная копия настроек и закладок ===== */
 function exportSettings() {
-  const blob = new Blob([JSON.stringify(settings, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify(goalBackup(settings), null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   const stamp = new Date().toISOString().slice(0, 10);
@@ -4309,12 +4312,14 @@ function importSettings(file) {
     let data;
     try { data = JSON.parse(reader.result); } catch { toast('Не удалось прочитать файл'); return; }
     if (!data || typeof data !== 'object') { toast('Файл не похож на резервную копию'); return; }
+    goalRestore(data);   // журнал минут — в свой ключ, не в settings (копии до v96 его не несут)
     Object.assign(settings, data);
     saveSettings();
     applyTheme();
     applyLayout();
     applyAlign();
     syncSettingControls();
+    goalChanged();
     if (book) {
       // видимость из бэкапа могла быть с языком другой книги — иначе глава станет пустой
       if (!['both', ...book.languages, ...(book.languages.length > 1 ? book.languages.map(l => 'quiz:' + l) : [])].includes(settings.visibility)) settings.visibility = 'both';
@@ -4368,6 +4373,7 @@ function buildStats() {
   ];
   const box = $('#stats-body');
   box.innerHTML = '';
+  goalStatsInto(box);   // «Цель на день»: сегодня, неделя, серия — только при включённой цели
   for (const [k, v] of rows) {
     const row = document.createElement('div');
     row.className = 'stat-row';
@@ -4388,6 +4394,271 @@ function buildStats() {
 }
 
 $('#btn-stats').addEventListener('click', () => { $('#settings').hidden = true; buildStats(); openOverlay($('#stats')); });
+
+/* ===== ЦЕЛЬ НА ДЕНЬ (2026-11-30, sw v96) =====
+ * Дневная норма чтения (settings.dailyGoal, минут: 0 — выключена, иначе GOAL_CHOICES) и честный
+ * учёт времени по дням. ⚠ Выключена — блок молчит: ни таймера, ни слушателей, ни узлов на
+ * полке и в статистике, журнал не читается. В путь прокрутки (queueActive) добавлено одно
+ * сравнение, чтений раскладки здесь нет нигде.
+ *
+ * Время идёт, только когда разом: (1) на экране чтение — книга, статья, а поверх них комикс или
+ * «Ясный разбор» (body[data-view=reading]); (2) вкладка видима; (3) читатель что-то делал —
+ * листал, касался, нажимал клавишу — не дольше GOAL_IDLE назад. Засчитывается отрезок до
+ * «последнее действие + GOAL_IDLE», поэтому отошедший от экрана получает не больше полутора
+ * минут, сколько бы вкладка ни стояла открытой, а проспавший таймер лишнего не насчитает.
+ * Карточка книги, полка, поиск с полки — не чтение.
+ *
+ * Журнал — свой ключ localStorage (GOAL_KEY), а не settings: тик раз в 15 с переписывает пару
+ * килобайт журнала, а saveSettings сериализует все настройки вместе с пометками. Журнал
+ * читается заново на каждом тике — две вкладки не затирают минуты друг друга. Вкладка
+ * скрылась или закрывается (visibilitychange, pagehide) — хвост записывается сразу. В
+ * резервную копию журнал уходит полем goalLog (goalBackup), при импорте сливается по дням,
+ * большее из двух (goalRestore): копия с другого устройства не стирает сегодняшние минуты. */
+const GOAL_KEY = 'chitalka:goal';   // { d: { 'ГГГГ-ММ-ДД': секунд }, ok: { 'ГГГГ-ММ-ДД': выполненная цель, мин } }
+const GOAL_CHOICES = [5, 10, 15, 20, 30];
+const GOAL_TICK = 15000;     // мс: тик, пока открыт текст и вкладка видима
+const GOAL_IDLE = 90000;     // мс без действий читателя — счёт замирает
+const GOAL_KEEP = 90;        // дней хранятся минуты
+const GOAL_KEEP_OK = 400;    // дней хранятся отметки «выполнена» — по ним серия, она бывает длиннее
+const GOAL_ACTS = ['pointerdown', 'keydown'];      // прокрутку отмечает queueActive
+const GOAL_OPT = { capture: true, passive: true };
+let goalTimer = 0;       // setInterval счёта: есть, только пока идёт счёт
+let goalWatch = false;   // слушатели видимости навешаны: цель включена и открыт текст
+let goalAct = 0;         // последнее действие читателя, Date.now()
+let goalFrom = 0;        // с этого мгновения время ещё не засчитано
+let goalStripEl = null;  // полоска дня на полке
+
+function goalMin() {
+  const m = Number(settings.dailyGoal);
+  return GOAL_CHOICES.includes(m) ? m : 0;
+}
+function goalRead() {
+  let g = null;
+  try { g = JSON.parse(localStorage.getItem(GOAL_KEY) || 'null'); } catch { /* приватный режим, битая запись */ }
+  if (!g || typeof g !== 'object') g = {};
+  if (!g.d || typeof g.d !== 'object') g.d = {};
+  if (!g.ok || typeof g.ok !== 'object') g.ok = {};
+  return g;
+}
+function goalWrite(g) {
+  const край = дней => { const x = new Date(); x.setDate(x.getDate() - дней); return localDay(x); };
+  const d0 = край(GOAL_KEEP), ok0 = край(GOAL_KEEP_OK);   // 'ГГГГ-ММ-ДД' сравниваются как строки
+  for (const k of Object.keys(g.d)) if (k < d0) delete g.d[k];
+  for (const k of Object.keys(g.ok)) if (k < ok0) delete g.ok[k];
+  try { localStorage.setItem(GOAL_KEY, JSON.stringify({ d: g.d, ok: g.ok })); } catch { /* без журнала — читать не мешаем */ }
+}
+// день засчитан: цель тогда выполнили; сегодня — ещё и если минут уже не меньше нынешней цели
+function goalMet(g, day) {
+  return !!g.ok[day] || (day === localDay(new Date()) && (g.d[day] || 0) >= goalMin() * 60);
+}
+// дней подряд с выполненной целью; сегодня, пока цель не выполнена, серию не рвёт
+function goalStreak(g) {
+  const d = new Date();
+  if (!goalMet(g, localDay(d))) d.setDate(d.getDate() - 1);
+  let n = 0;
+  while (goalMet(g, localDay(d)) && n <= GOAL_KEEP_OK) { n++; d.setDate(d.getDate() - 1); }
+  return n;
+}
+// цель выполнена сейчас — отметить день; true — сказать читателю (раз в день, при поднятой цели — снова)
+function goalCheck(g, day) {
+  const цель = goalMin();
+  if (!цель || (g.d[day] || 0) < цель * 60 || g.ok[day] >= цель) return false;
+  g.ok[day] = цель;
+  return true;
+}
+function goalCheer(g) {
+  const n = goalStreak(g);
+  // тихое сообщение снизу на пару секунд: текст не перекрывает и нажатий не перехватывает
+  toast('Цель на сегодня выполнена' + (n > 1 ? ` · ${n} ${plural(n, 'день', 'дня', 'дней')} подряд` : ''))
+    .classList.add('toast-soft');
+}
+
+function goalTick() {
+  const now = Date.now();
+  const мс = Math.min(now, goalAct + GOAL_IDLE) - goalFrom;
+  goalFrom = now;
+  // читатель бездействует; текст записи ещё не на экране (грузится) или не загрузился
+  if (мс <= 0 || !streamOf) return;
+  const g = goalRead();
+  const day = localDay(new Date(now));
+  g.d[day] = Math.round((Number(g.d[day]) || 0) + мс / 1000);
+  const сказать = goalCheck(g, day);
+  goalWrite(g);
+  if (сказать) goalCheer(g);
+}
+function goalTouch() { goalAct = Date.now(); }
+// счёт идёт, только пока цель включена, открыт текст и вкладка видима; зовут вход и выход из чтения
+function goalSync() {
+  const следить = goalMin() > 0 && document.body.dataset.view === 'reading';
+  if (следить !== goalWatch) {
+    goalWatch = следить;
+    const как = следить ? 'addEventListener' : 'removeEventListener';
+    document[как]('visibilitychange', goalSync);
+    window[как]('pageshow', goalSync);   // возврат из кеша страниц (bfcache)
+    window[как]('pagehide', goalStop);
+  }
+  const идёт = следить && document.visibilityState === 'visible';
+  if (идёт && !goalTimer) {
+    goalAct = goalFrom = Date.now();   // открыть текст, вернуться во вкладку — тоже действие
+    goalTimer = setInterval(goalTick, GOAL_TICK);
+    for (const t of GOAL_ACTS) document.addEventListener(t, goalTouch, GOAL_OPT);
+  } else if (!идёт && goalTimer) goalStop();
+}
+function goalStop() {
+  if (!goalTimer) return;
+  goalTick();   // недосчитанный хвост — сразу: вкладку могут больше не открыть
+  clearInterval(goalTimer);
+  goalTimer = 0;
+  for (const t of GOAL_ACTS) document.removeEventListener(t, goalTouch, GOAL_OPT);
+}
+// цель сменили (настройки, импорт копии): счёт, полоска на полке и, если уже набрано, поздравление
+function goalChanged() {
+  goalSync();
+  goalStripRefresh();
+  if (!goalMin()) return;
+  const g = goalRead();
+  if (goalCheck(g, localDay(new Date()))) { goalWrite(g); goalCheer(g); }
+}
+
+const goalOpenStats = () => { buildStats(); openOverlay($('#stats')); };
+
+/* Полоска дня на полке: «Сегодня: 6 из 10 мин», полоса, серия. Рисуется из журнала синхронно
+   (один разбор пары килобайт), панель полки не трогает; нажатие — окно статистики. */
+function goalStrip() {
+  const цель = goalMin();
+  if (!цель) return null;
+  const g = goalRead();
+  const day = localDay(new Date());
+  const сек = g.d[day] || 0;
+  const готово = сек >= цель * 60;   // по нынешней цели: подняли её — снова «из»; в серии день уже засчитан
+  const n = goalStreak(g);
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'goal-day' + (готово ? ' done' : '');
+  b.title = 'Цель на день — статистика чтения';
+  const line = document.createElement('span');
+  line.className = 'goal-line';
+  const t = document.createElement('span');
+  t.className = 'goal-text';
+  t.append(svgIco(готово ? 'check' : 'target'), готово
+    ? ` Цель выполнена · ${Math.floor(сек / 60)} мин`
+    : ` Сегодня: ${Math.floor(сек / 60)} из ${цель} мин`);
+  line.appendChild(t);
+  if (n > 1) {
+    const s = document.createElement('span');
+    s.className = 'goal-streak';
+    s.textContent = `${n} ${plural(n, 'день', 'дня', 'дней')} подряд`;
+    line.appendChild(s);
+  }
+  b.append(line, readBar(сек / (цель * 60) * 100));
+  b.addEventListener('click', goalOpenStats);
+  return b;
+}
+function goalStripInto(host) {
+  goalStripEl = goalStrip();
+  if (goalStripEl) host.appendChild(goalStripEl);
+}
+// на месте, не перерисовывая полку: полоска — первая на полке (renderLibrary)
+function goalStripRefresh() {
+  if (!onShelf) return;
+  const было = goalStripEl && goalStripEl.isConnected ? goalStripEl : null;
+  goalStripEl = goalStrip();
+  if (было && goalStripEl) было.replaceWith(goalStripEl);
+  else if (было) было.remove();
+  else if (goalStripEl) stream.prepend(goalStripEl);
+}
+
+/* В окне статистики: цель, сегодня, серия и последние 7 дней столбиками. */
+const GOAL_WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+function goalStatsInto(box) {
+  const цель = goalMin();
+  if (!цель) return;
+  if (goalTimer) goalTick();   // окно открыли посреди чтения — показать и последние секунды
+  const g = goalRead();
+  const сегодня = localDay(new Date());
+  const сек = g.d[сегодня] || 0;
+  const n = goalStreak(g);
+  const sec = document.createElement('section');
+  sec.className = 'goal-stats';
+  const строка = (k, v) => {
+    const row = document.createElement('div');
+    row.className = 'stat-row';
+    const key = document.createElement('span');
+    key.textContent = k;
+    const val = document.createElement('b');
+    val.textContent = v;
+    row.append(key, val);
+    sec.appendChild(row);
+  };
+  строка('Цель на день', `${цель} мин`);
+  строка('Сегодня', сек >= цель * 60 ? `${Math.floor(сек / 60)} мин · выполнена` : `${Math.floor(сек / 60)} из ${цель} мин`);
+  строка('Цель выполнена подряд', `${n} ${plural(n, 'день', 'дня', 'дней')}`);
+  // неделя: столбик — минуты дня, пунктир — уровень цели
+  const дни = [];
+  for (let i = 6; i >= 0; i--) {
+    const x = new Date();
+    x.setDate(x.getDate() - i);
+    const k = localDay(x);
+    дни.push({ k, wd: GOAL_WD[x.getDay()], сек: g.d[k] || 0, ok: goalMet(g, k), сегодня: i === 0 });
+  }
+  const потолок = Math.max(цель * 60, ...дни.map(d => d.сек)) * 1.1;   // запас сверху: пунктир цели не прилипает к краю
+  const week = document.createElement('div');
+  week.className = 'goal-week';
+  week.style.setProperty('--gw-goal', (цель * 60 / потолок * 100).toFixed(1) + '%');
+  week.setAttribute('role', 'img');
+  week.setAttribute('aria-label', 'Последние 7 дней: ' + дни.map(d => `${d.wd} ${Math.floor(d.сек / 60)} мин`).join(', '));
+  for (const d of дни) {
+    const col = document.createElement('div');
+    col.className = 'gw-day' + (d.ok ? ' ok' : '') + (d.сегодня ? ' today' : '');
+    const мин = document.createElement('span');
+    мин.className = 'gw-n';
+    мин.textContent = d.сек >= 60 ? String(Math.floor(d.сек / 60)) : '';
+    const bar = document.createElement('span');
+    bar.className = 'gw-col';
+    const fill = document.createElement('i');
+    fill.style.height = (d.сек / потолок * 100).toFixed(1) + '%';
+    bar.appendChild(fill);
+    const wd = document.createElement('span');
+    wd.className = 'gw-wd';
+    wd.textContent = d.wd;
+    col.append(мин, bar, wd);
+    week.appendChild(col);
+  }
+  sec.appendChild(week);
+  const всего = Math.floor(дни.reduce((s, d) => s + d.сек, 0) / 60);
+  const сделано = дни.filter(d => d.ok).length;
+  const итог = document.createElement('p');
+  итог.className = 'stat-note goal-note';
+  итог.textContent = `За 7 дней — ${всего} мин, цель выполнена ${сделано} из 7 дней. `
+    + 'Считается время, пока открыт текст и вы его читаете — листаете, касаетесь экрана; '
+    + 'полторы минуты без действий — счёт замирает.';
+  sec.appendChild(итог);
+  box.appendChild(sec);
+}
+
+// резервная копия: журнал — полем goalLog рядом с настройками (в самих settings его нет)
+function goalBackup(s) {
+  if (goalTimer) goalTick();
+  const g = goalRead();
+  if (!Object.keys(g.d).length && !Object.keys(g.ok).length) return s;
+  return Object.assign({}, s, { goalLog: { d: g.d, ok: g.ok } });
+}
+function goalRestore(data) {
+  const log = data.goalLog;
+  delete data.goalLog;   // в settings журналу не место
+  if (!log || typeof log !== 'object') return;
+  const g = goalRead();
+  const день = k => /^\d{4}-\d\d-\d\d$/.test(k);
+  for (const [k, v] of Object.entries(log.d || {})) if (день(k) && Number(v) > 0) g.d[k] = Math.max(g.d[k] || 0, Math.round(Number(v)));
+  for (const [k, v] of Object.entries(log.ok || {})) if (день(k) && GOAL_CHOICES.includes(Number(v))) g.ok[k] = Math.max(g.ok[k] || 0, Number(v));
+  goalWrite(g);
+}
+
+$('#set-goal').addEventListener('change', e => {
+  settings.dailyGoal = Number(e.target.value) || 0;
+  saveSettings();
+  goalChanged();
+});
 
 $('#set-export').addEventListener('click', exportSettings);
 $('#set-import-btn').addEventListener('click', () => $('#set-import').click());
@@ -6404,6 +6675,8 @@ function renderLibrary(opts = {}) {
 
   renderTree(); // боковое дерево навигации (в #cat-tree)
 
+  goalStripInto(stream);   // «Цель на день»: полоска над «Продолжить»; цель выключена — ничего
+
   // ряд «Продолжить»: начатое и не дочитанное, свежее — первым
   const начатые = [];
   for (const e of library) if (readState(e) === 'reading') начатые.push({ e, l: getLast(e.id) });
@@ -6927,6 +7200,8 @@ async function renderBookInfo(entry) {
 /* Уход из чтения (на полку, на карточку книги, в другую запись): поток статьи больше не
    отрисован, и её режим «одной страницей» не должен достаться следующей книге. */
 function leaveReading() {
+  // «Цель на день»: ушли из чтения — счёт встаёт; первым делом, пока streamOf цел и хвост засчитается
+  goalSync();
   singlePage = false;
   rzCache = null;     // разбор перечитаем при следующем открытии: его могли поправить
   articleShown = null;
@@ -6953,6 +7228,7 @@ async function openBook(entry, opts = {}) {
   staleChapters.clear();
   comicCache.clear();
   document.body.dataset.view = 'reading';
+  goalSync();   // «Цель на день»: открыт текст — пошёл счёт (если цель включена)
   syncTopbar();
   $('#chapter-title').textContent = 'Загрузка…';
   try {
