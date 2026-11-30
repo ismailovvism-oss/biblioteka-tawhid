@@ -241,6 +241,9 @@ node tools/validate.js books/tawfiq
   Workflow — `.github/workflows/pages.yml`: сборки нет, репозиторий выкладывается как есть;
   перед выкладкой прогоняются `node --check` и `tools/validate.js` по всем книгам —
   **сломанный Контракт блокирует деплой**. Ручной запуск — вкладка Actions → Run workflow.
+  ⚠️ Упал шаг `deploy-pages` («No artifacts named github-pages», сбой GitHub, 23.11) — **не**
+  «Re-run failed jobs»: в том же запуске окажутся два артефакта, и повтор падает на «Multiple
+  artifacts». Лечится только новым запуском: Actions → Deploy to GitHub Pages → Run workflow.
   Адрес: `https://ismailovvism-oss.github.io/biblioteka-tawhid/` — **с v97 только переводит на
   tawhiid.com/kutub** (раздел «Переезд с зеркала GitHub»). Сборка и проверки здесь остались:
   они же сторожат выкладку, а tawhiid.com забирает тот же master с хостинга раз в 10 минут.
