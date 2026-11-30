@@ -119,6 +119,9 @@ window.SB = (function () {
 
   /* ── публичный API ─────────────────────────────────────────────────────── */
 
+  // есть ли сохранённая сессия — без сети и без обновления токена (для быстрых решений в UI)
+  function hasSession() { return Boolean(session && session.access_token); }
+
   async function isSignedIn() {
     return Boolean(await accessToken());
   }
@@ -145,6 +148,17 @@ window.SB = (function () {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, create_user: false }),
     });
+  }
+
+  /* Вход через Google (или другого поставщика, включённого в проекте). Уходим на страницу
+     Supabase → Google → обратно к нам с токенами во фрагменте адреса, как у ссылки из письма;
+     дальше их снимает тот же consumeAuthCallback. Новый читатель заводится сам — для этого
+     в проекте включена регистрация (BACKEND.md, «Вход через Google»). */
+  function signInWith(provider, redirectTo) {
+    if (!configured()) throw new Error('Бэкенд не настроен');
+    const q = new URLSearchParams({ provider });
+    if (redirectTo) q.set('redirect_to', redirectTo);
+    location.assign(CFG.url + '/auth/v1/authorize?' + q.toString());
   }
 
   /* Возврат по ссылке из письма: токены во фрагменте, ошибка — тоже. Фрагмент сразу
@@ -186,6 +200,15 @@ window.SB = (function () {
     return call('/rest/v1/' + path, Object.assign({}, opts, {
       headers: await authHeaders(opts.headers),
     }));
+  }
+
+  /* Вызов функции базы (PostgREST rpc): rpc('marks_push', { p_rows: [...] }). */
+  async function rpc(name, args) {
+    return rest('rpc/' + name, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(args || {}),
+    });
   }
 
   /* Подписанный URL объекта приватного бакета. Сервер выдаёт его, только если RLS
@@ -233,9 +256,9 @@ window.SB = (function () {
   }
 
   return {
-    configured, isSignedIn, currentUser,
-    sendMagicLink, consumeAuthCallback, signOut,
-    rest, signedUrl, anonRpc,
+    configured, hasSession, isSignedIn, currentUser,
+    sendMagicLink, signInWith, consumeAuthCallback, signOut,
+    rest, rpc, signedUrl, anonRpc,
     functionUrl, functionHeaders,
   };
 })();

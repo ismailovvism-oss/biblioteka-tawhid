@@ -31,6 +31,34 @@ create table if not exists public.entitlements (
   primary key (user_id, book_id, source)
 );
 
+-- ── Книга открыта человеку по почте (30.11.2026) ─────────────────────────────
+-- Владелец вписывает почту — и человек, войдя под ней (Google), видит книгу у себя на полке.
+-- Заводить ему аккаунт заранее не нужно: право привязано к почте, а не к id пользователя.
+-- Почту берём из токена входа (auth.jwt()->>'email'): у Google она подтверждена.
+create table if not exists public.book_access (
+  book_id    text not null references public.books(id) on delete cascade,
+  email      text not null check (email = lower(email) and email like '%_@_%'),
+  granted_by uuid default auth.uid() references auth.users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  primary key (book_id, email)
+);
+
+-- Проверки — security definer: политика books смотрит в book_access, а политика book_access —
+-- в books; через обычные подзапросы это была бы бесконечная рекурсия политик.
+create or replace function public.book_open_to_me(p_book text)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.book_access a
+    where a.book_id = p_book and a.email = lower(coalesce(auth.jwt() ->> 'email', ''))
+  )
+$$;
+create or replace function public.is_book_owner(p_book text)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.books b where b.id = p_book and b.owner = auth.uid())
+$$;
+revoke all on function public.book_open_to_me(text), public.is_book_owner(text) from public, anon;
+grant execute on function public.book_open_to_me(text), public.is_book_owner(text) to authenticated;
+
 -- ── Подписки (фаза 3; сейчас только схема, наполняется вебхуком под service_role) ────
 create table if not exists public.subscriptions (
   user_id      uuid not null references auth.users(id) on delete cascade,
@@ -55,8 +83,9 @@ alter table public.books         enable row level security;
 alter table public.entitlements  enable row level security;
 alter table public.subscriptions enable row level security;
 alter table public.profiles      enable row level security;
+alter table public.book_access   enable row level security;
 
--- книга видна владельцу или тому, у кого есть непросроченное право
+-- книга видна владельцу, тому, у кого есть непросроченное право, и тому, кому её открыли по почте
 drop policy if exists books_visible on public.books;
 create policy books_visible on public.books for select using (
   owner = auth.uid()
@@ -65,7 +94,16 @@ create policy books_visible on public.books for select using (
     where e.book_id = books.id and e.user_id = auth.uid()
       and (e.expires_at is null or e.expires_at > now())
   )
+  or public.book_open_to_me(books.id)
 );
+
+-- кому открыта книга, видит и правит только её владелец
+revoke all on public.book_access from anon, authenticated;
+grant select, insert, delete on public.book_access to authenticated;
+drop policy if exists book_access_owner on public.book_access;
+create policy book_access_owner on public.book_access
+  for all using (public.is_book_owner(book_id))
+  with check (public.is_book_owner(book_id) and granted_by = auth.uid());
 
 -- свои права читаю; выдаёт/меняет их сервер (service_role обходит RLS)
 drop policy if exists ent_self_read on public.entitlements;
@@ -99,6 +137,7 @@ create policy content_read on storage.objects for select using (
           where e.book_id = b.id and e.user_id = auth.uid()
             and (e.expires_at is null or e.expires_at > now())
         )
+        or public.book_open_to_me(b.id)
       )
   )
 );

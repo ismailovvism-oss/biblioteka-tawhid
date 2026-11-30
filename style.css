@@ -2650,3 +2650,47 @@ body.razbor-open { overflow: hidden; }
 .art-mode.here { background: var(--accent); color: #fff; cursor: default; font-weight: 600; }
 .rz-tag { display: inline-flex; align-items: center; gap: 0.2rem; color: var(--accent); font-weight: 600; }
 .rz-tag .ico { width: 1em; height: 1em; }
+
+/* ===== Заметки в аккаунте, «Отправить автору», «Заметки читателей», «Кому открыта» (30.11.2026) ===== */
+.acc-google { display: block; width: 100%; margin: 0.6rem 0 0.3rem; }
+#acc-mail-toggle { display: block; margin: 0 auto 0.5rem; font-size: 0.85rem; }
+.acc-sync { font-size: 0.85rem; color: var(--muted); }
+.mark-share { margin: 0.5rem 0 0.2rem; }
+.sheet label.mark-share-check { display: flex; align-items: center; justify-content: flex-start; gap: 0.45rem; font-weight: 600; cursor: pointer; }
+.sheet label.mark-share-check input { width: 1.1rem; height: 1.1rem; margin: 0; }
+.mark-share-check:has(input:disabled) { opacity: 0.55; cursor: default; }
+.mark-hint { margin: 0.25rem 0 0; font-size: 0.82rem; color: var(--muted); }
+.mark-hint .link-btn { font-size: inherit; padding: 0; }
+.mark-reply { margin: 0.5rem 0; padding: 0.5rem 0.7rem; border-radius: 8px; background: var(--panel); border: 1px solid var(--border); }
+.mark-reply-status { font-weight: 600; font-size: 0.9rem; }
+.mark-reply-status.is-yes { color: #3f8f54; }
+.mark-reply-status.is-no { color: #b5651d; }
+.mark-reply-text { margin: 0.3rem 0 0; white-space: pre-wrap; }
+.mark-sent { display: block; font-size: 0.78rem; color: var(--accent); margin-top: 0.15rem; }
+.mark-sent.is-yes { color: #3f8f54; }
+.mark-sent.is-no { color: #b5651d; }
+.inbox-item { padding: 0.7rem 0; border-bottom: 1px solid var(--border); }
+.inbox-item.is-done { opacity: 0.75; }
+.inbox-item .mark-text { margin: 0.35rem 0; }
+.inbox-note { margin: 0.3rem 0; white-space: pre-wrap; }
+.inbox-who { font-size: 0.8rem; color: var(--muted); margin-bottom: 0.35rem; }
+.inbox-item textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 0.9rem; }
+.inbox-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.35rem; }
+.inbox-actions .inbox-block { margin-inline-start: auto; color: var(--error); }
+.inbox-blocked-btn { margin-top: 0.8rem; }
+.bookinfo-access { margin: 1rem 0; padding: 0.8rem 1rem; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.bookinfo-access h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.access-item { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.2rem 0; }
+.access-form { display: flex; gap: 0.4rem; margin-top: 0.5rem; }
+.access-form input { flex: 1; min-width: 0; }
+/* книга оппонента с ответами: бейдж и полоска на корешке */
+.review-answered { background: #2f7d6b; }
+.spine-stripe.st-ans { background: #2f7d6b; }
+/* развёрнутый ответ составителя в панели шарха — та же метка, что у рамки в тексте */
+.otv-panel-label { display: none; }
+#sharh-panel.is-otvet .otv-panel-label {
+  display: block; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em;
+  text-transform: uppercase; color: #2f7d6b;
+}
+body[data-theme="dark"] #sharh-panel.is-otvet .otv-panel-label { color: #5fb8a2; }
+.sharh-mark.is-otvet { color: #2f7d6b; }

@@ -77,8 +77,10 @@ function inlineMd(text) {
  *   <!-- /note -->
  * Заметка при чтении скрыта, а сама ссылка становится значком 💡 у этого абзаца.
  * При публикации вики-ссылка превращается в подпись — по ней и ищем главу книги шарха.
+ * «Ответ:» вместо «Шарх:» (30.11.2026, SPEC 3.4i) — то же самое, но статья — развёрнутый
+ * ответ составителя на книгу оппонента: значок и панель подписаны «Ответ составителя».
  */
-const SHARH_LINE_RE = /^>\s*\[![\w-]+\][+-]?\s*Шарх\s*:\s*(.+)$/i;
+const SHARH_LINE_RE = /^>\s*\[![\w-]+\][+-]?\s*(Шарх|Ответ)\s*:\s*(.+)$/i;
 function sharhTitle(raw) {
   return raw.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2').replace(/\[\[([^\]]+)\]\]/g, '$1').trim();
 }
@@ -365,7 +367,8 @@ function parseFile(md) {
         // ставит внутри заметки) пропускаем — ссылка принадлежит последнему с текстом
         for (let k = items.length - 1; k >= 0; k--) {
           if (items[k].type === 'text' && items[k].paras.length) {
-            (items[k].sharh || (items[k].sharh = [])).push(sharhTitle(sm[1]));
+            (items[k].sharh || (items[k].sharh = [])).push(sharhTitle(sm[2]));
+            if (/^ответ$/i.test(sm[1])) items[k].otvet = true;
             break;
           }
         }
@@ -445,6 +448,7 @@ function buildChapter(texts, langs, opts) {
       }
       g.parts.push(it);
       if (it.sharh) g.sharh.push(...it.sharh);
+      if (it.otvet) g.otvet = true;
       if (g.page == null && it.page != null) g.page = it.page;
       for (const para of it.paras) {
         // метка вычитки — признак неготового текста: в опубликованное попасть не должна
@@ -509,6 +513,8 @@ function buildChapter(texts, langs, opts) {
       images: [...new Set([...(o ? o.images : []), ...(t ? t.images : [])])],
       // статьи шарха к этому абзацу (подписи из заметок) — у перевода и у оригинала
       sharh: [...new Set([...(o ? o.sharh : []), ...(t ? t.sharh : [])])],
+      // ссылка была «Ответ: …» — статья в книге шарха есть ответ составителя (SPEC 3.4i)
+      otvet: !!((o && o.otvet) || (t && t.otvet)),
     };
     pair[orig] = o ? renderGroup(o, base) : null;
     if (trans) pair[trans] = t ? renderGroup(t, base) : null;

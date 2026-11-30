@@ -118,7 +118,7 @@
 <div id="sharh-panel" class="overlay" hidden>
   <div class="sheet">
     <div class="sharh-head">
-      <h2 id="sharh-title"></h2>
+      <div class="sharh-titles"><span class="otv-panel-label">Ответ составителя</span><h2 id="sharh-title"></h2></div>
       <button type="button" id="sharh-close" title="Закрыть" aria-label="Закрыть">✕</button>
     </div>
     <div id="sharh-tabs" hidden></div>
@@ -252,12 +252,18 @@
   <div class="sheet">
     <h2>Аккаунт</h2>
     <p class="about-line" id="acc-state">Вход не выполнен.</p>
-    <form id="acc-form">
+    <p class="about-line acc-sync" id="acc-sync" hidden></p>
+    <button type="button" id="acc-google" class="primary acc-google">Войти через Google</button>
+    <button type="button" id="acc-mail-toggle" class="link-btn">или ссылкой на почту</button>
+    <form id="acc-form" hidden>
       <input id="acc-email" type="email" placeholder="Почта" autocomplete="email" required>
       <button type="submit" class="primary">Прислать ссылку для входа</button>
     </form>
-    <p class="about-line acc-note">Пароля нет: на почту приходит ссылка, по ней и происходит вход. Регистрация закрыта — ссылка сработает только для владельца библиотеки.</p>
-    <p class="about-line acc-note">Публичные книги открыты всем и без входа. Вход нужен для книг, которых нет в общем каталоге.</p>
+    <div id="acc-guest">
+      <p class="about-line acc-note">Пароля нет. Войдя, вы храните заметки, сборники и место чтения в аккаунте — они будут на всех ваших устройствах, — и можете отправить заметку автору книги: об ошибке, с вопросом или возражением.</p>
+      <p class="about-line acc-note">Книги открыты всем и без входа.</p>
+    </div>
+    <button type="button" id="acc-inbox" class="link-btn" hidden><svg class="ico" aria-hidden="true"><use href="#i-mail"/></svg> Заметки читателей<span id="acc-inbox-n"></span></button>
     <button type="button" id="acc-stats" class="link-btn" hidden><svg class="ico"><use href="#i-chart"/></svg> Сколько читают — статистика библиотеки</button>
     <button type="button" id="acc-signout" class="link-btn" hidden>Выйти</button>
   </div>
@@ -436,7 +442,6 @@
   <span id="sel-colors" class="palette"></span>
   <button id="sel-note" type="button" title="Выделить и сразу записать мысль"><svg class="ico" aria-hidden="true"><use href="#i-pencil"/></svg> Заметка</button>
   <button id="sel-mt" type="button" title="Машинный перевод выделенного фрагмента"><svg class="ico" aria-hidden="true"><use href="#i-swap"/></svg> Перевод</button>
-  <button id="sel-err" type="button" title="Сообщить об ошибке в этом фрагменте — откроется письмо с уже заполненным местом (глава, сектор, страница)"><svg class="ico" aria-hidden="true"><use href="#i-mail"/></svg> Ошибка?</button>
 </div>
 
 <!-- Машинный перевод живёт ТОЛЬКО здесь, поверх текста, и никогда не попадает
@@ -484,8 +489,13 @@
     <blockquote id="mark-text" class="mark-text"></blockquote>
     <span id="mark-colors" class="palette palette-lg"></span>
     <label class="stack">Заметка
-      <textarea id="mark-note" rows="4" placeholder="Мысль, вопрос, возражение, связь с другим местом…"></textarea>
+      <textarea id="mark-note" rows="4" maxlength="2000" placeholder="Мысль, вопрос, возражение, ошибка, связь с другим местом…"></textarea>
     </label>
+    <div id="mark-share-row" class="mark-share">
+      <label class="mark-share-check"><input type="checkbox" id="mark-shared"> Отправить автору</label>
+      <p id="mark-share-hint" class="mark-hint"></p>
+    </div>
+    <div id="mark-reply" class="mark-reply" hidden></div>
     <label class="stack">Теги <small>через запятую</small>
       <input id="mark-tags" type="text" placeholder="таухид, кияс, спорное">
     </label>
@@ -496,6 +506,16 @@
       <button id="mark-delete" type="button"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg> Удалить</button>
       <button id="mark-save" type="button" class="primary">Сохранить</button>
     </div>
+  </div>
+</div>
+
+<!-- «Заметки читателей»: отправленные автору (галочка «Отправить автору»). Видны только
+     редакторам — список решает база (note_editors, supabase/zametki.sql). -->
+<div id="inbox" class="overlay" hidden>
+  <div class="sheet">
+    <h2>Заметки читателей <span id="inbox-count" class="sub-count"></span></h2>
+    <div id="inbox-filters" class="chips"></div>
+    <div id="inbox-body"></div>
   </div>
 </div>
 

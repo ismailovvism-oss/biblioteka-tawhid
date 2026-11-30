@@ -102,8 +102,10 @@ function loadSettings() {
     return Object.assign({}, DEFAULTS);
   }
 }
-function saveSettings() {
+/* quiet — записать без сверки с аккаунтом (её зовёт сама сверка, когда приносит чужое) */
+function saveSettings(quiet = false) {
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* приватный режим */ }
+  if (quiet !== true && typeof syncSoon === 'function') syncSoon();
 }
 
 const settings = loadSettings();
@@ -774,7 +776,9 @@ function pairElement(pair, ci) {
     mark.type = 'button';
     mark.className = 'sharh-mark';
     mark.appendChild(svgIco('bulb'));
-    mark.title = 'Шарх: ' + pair.sharh.join('; ');
+    // книга оппонента: развёрнутые ответы составителя лежат книгой шарха (SPEC 3.4i)
+    mark.title = (pair.otvet ? 'Ответ составителя: ' : 'Шарх: ') + pair.sharh.join('; ');
+    if (pair.otvet) mark.classList.add('is-otvet');
     mark.setAttribute('aria-label', mark.title);
     el.classList.add('has-sharh');
     el.appendChild(mark);
@@ -2275,6 +2279,7 @@ function openMarkEditor(mid, { focusNote = false, bookOf = bookId } = {}) {
   $('#mark-where').textContent = markPlace(bookOf, m);
   $('#mark-note').value = m.note || '';
   $('#mark-tags').value = (m.tags || []).join(', ');
+  renderMarkShare(bookOf, m);   // «Отправить автору» и ответ автора
 
   // палитра: у закладки цвета нет — красить нечего
   const pal = $('#mark-colors');
@@ -2312,20 +2317,26 @@ function markPlace(bid, m, withBook = false) {
   return parts.join(' · ');
 }
 
-function saveMarkEditor() {
+/* keepOpen — сохранить молча и не закрывать (перед уходом на вход через Google) */
+function saveMarkEditor(keepOpen) {
   if (!editingMark) return;
   const m = findMark(editingMark.id, editingMark.book);
   if (!m) return;
-  m.note = $('#mark-note').value.trim();
+  m.note = $('#mark-note').value.trim().slice(0, NOTE_MAX);
+  const share = $('#mark-shared');
+  if (!share.disabled && !!m.shared !== share.checked) {
+    if (share.checked) m.shared = true; else delete m.shared;
+  }
   m.tags = $('#mark-tags').value.split(',').map(s => s.trim()).filter(Boolean);
   m.edited = Date.now();
   saveSettings();
   if (editingMark.book === bookId) repaintMarks();
   buildMarkPanel();
   renderClips();
+  if (keepOpen === true) return;
   $('#mark-editor').hidden = true;
   consumeOverlayMark();
-  toast('Сохранено');
+  toast(m.shared && signedInNow() ? 'Сохранено и отправлено автору' : 'Сохранено');
 }
 
 // подсказки уже использованных тегов — чтобы теги не плодились опечатками
@@ -2447,6 +2458,15 @@ function markRow(m, bid, { compact = false } = {}) {
     note.textContent = m.note;
     go.appendChild(note);
   }
+  const ответ = replyOf(bid, m.id);
+  if (m.shared || ответ) {
+    const s = document.createElement('span');
+    s.className = 'mark-sent' + (ответ ? (ответ.status === 'rejected' ? ' is-no' : ' is-yes') : '');
+    s.textContent = ответ
+      ? 'Ответ автора: ' + (ответ.status === 'rejected' ? 'не принято' : 'принято') + (ответ.reply ? ' — ' + ответ.reply : '')
+      : 'отправлено автору';
+    go.appendChild(s);
+  }
   if ((m.tags || []).length) {
     const tags = document.createElement('span');
     tags.className = 'mark-tags';
@@ -2506,7 +2526,6 @@ $('#btn-bookmark').addEventListener('click', toggleActiveBookmark);
 /* ===== плавающая панель над выделением ===== */
 function showSelToolbar(range) {
   const bar = $('#sel-toolbar');
-  $('#sel-err').hidden = !(book && book.feedbackEmail);
   const r = range.getBoundingClientRect();
   bar.hidden = false;
   bar.style.top = Math.max(4, r.top - bar.offsetHeight - 6) + 'px';
@@ -3261,6 +3280,7 @@ async function sharhPairs(sb, ci) {
   }
   return sharhChapters.get(key);
 }
+let sharhIsOtvet = false;   // открытая статья — ответ составителя («Ответ:»), а не шарх
 let sharhOrigin = null;   // абзац, от которого открыт шарх: туда вернёт «назад» из книги шарха
 function openSharhFor(btn) {
   const pairEl = btn.closest('.pair');
@@ -3278,6 +3298,10 @@ function openSharhFor(btn) {
     tabs.appendChild(b);
     if (i === 0) setTimeout(() => showSharh(t, b));
   });
+  const ответы = !!pair.otvet;
+  sharhIsOtvet = ответы;
+  $('#sharh-panel').classList.toggle('is-otvet', !!ответы);
+  $('#sharh-open').textContent = ответы ? 'Открыть в книге ответов →' : 'Открыть в книге шарха →';
   openOverlay($('#sharh-panel'));
 }
 async function showSharh(title, tab) {
@@ -3291,7 +3315,7 @@ async function showSharh(title, tab) {
   try {
     const sb = await sharhBook(forBook);
     const ci = sharhChapterOf(sb.manifest, title);
-    if (ci < 0) { body.innerHTML = '<p class="sharh-wait">Статья «' + escapeHtml(title) + '» в книге шарха не найдена.</p>'; return; }
+    if (ci < 0) { body.innerHTML = '<p class="sharh-wait">Статья «' + escapeHtml(title) + '» в книге ' + (sharhIsOtvet ? 'ответов' : 'шарха') + ' не найдена.</p>'; return; }
     $('#sharh-title').textContent = pickTitle(sb.manifest.chapters[ci].title) || title;
     const ps = await sharhPairs(sb, ci);
     const lang = sb.manifest.languages[0];
@@ -3887,35 +3911,8 @@ bindClick('#mark-delete', () => {
 });
 if ($('#mark-tags')) $('#mark-tags').addEventListener('input', renderTagSuggest);
 
-/* «Сообщить об ошибке»: выделенный фрагмент → письмо с местом (глава/сектор/страница/язык).
-   Адрес берётся из book.json (feedbackEmail) — у книг без адреса кнопка скрыта. */
-function reportError() {
-  const sel = window.getSelection();
-  if (!sel || sel.isCollapsed || !sel.rangeCount) return;
-  const range = sel.getRangeAt(0);
-  const el = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
-  const member = el.closest('.member');
-  const pairEl = el.closest('.pair');
-  if (!member || !pairEl || !book || !book.feedbackEmail) return;
-  const frag = sel.toString().trim().slice(0, 400);
-  const ch = book.chapters[chapterOf(pairEl)];
-  const subject = `Правка: ${pickTitle(book.title)}`;
-  const body = [
-    `Книга: ${pickTitle(book.title)} (${bookId})`,
-    `Глава: ${ch.file} — ${pickTitle(ch.title)}`,
-    `Сектор: ${pairEl.dataset.id}${pairEl.dataset.page ? ` (стр. ${pairEl.dataset.page})` : ''}, язык: ${member.getAttribute('lang')}`,
-    '',
-    'Фрагмент с ошибкой:',
-    `«${frag}»`,
-    '',
-    'Как должно быть:',
-    '',
-  ].join('\n');
-  location.href = `mailto:${book.feedbackEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  hideSelToolbar();
-}
-$('#sel-err').addEventListener('mousedown', e => { e.preventDefault(); reportError(); });
-$('#sel-err').addEventListener('touchstart', e => { e.preventDefault(); reportError(); }, { passive: false });
+/* «Сообщить об ошибке» (письмом) убрана 30.11.2026: ошибка, вопрос и возражение — это заметка
+   с галочкой «Отправить автору» (renderMarkShare). Письмо осталось запасным путём без входа. */
 
 async function gotoPage(n) {
   // сначала то, что уже в потоке: глава книги или все разделы статьи
@@ -5440,6 +5437,8 @@ function genCover(e) {
 const APPROVAL = {
   approved: { label: 'Одобрено администрацией', short: 'Одобрено', icon: 'check', cls: 'review-approved' },
   caution:  { label: 'Осторожно, требует проверки', short: 'Требует проверки', icon: 'alert', cls: 'review-caution' },
+  // книга оппонента, выпущенная вместе с ответами составителя (рамки «Ответ составителя», SPEC 3.4i)
+  answered: { label: 'Книга оппонента · с ответами составителя', short: 'С ответами', icon: 'alert', cls: 'review-answered' },
 };
 const PROGRESS = {
   wip:   { label: 'В работе (недоработано)', short: 'В работе', icon: 'wip', cls: 'review-wip' },
@@ -5765,7 +5764,7 @@ function spineItem(e) {
   sp.title = entryLabel(e);
   if (e.review && APPROVAL[e.review]) {
     const st = document.createElement('span');
-    st.className = 'spine-stripe ' + (e.review === 'approved' ? 'st-ok' : 'st-warn');
+    st.className = 'spine-stripe ' + (e.review === 'approved' ? 'st-ok' : e.review === 'answered' ? 'st-ans' : 'st-warn');
     sp.appendChild(st);
   }
   const t = document.createElement('span'); t.className = 'spine-title'; t.textContent = entryLabel(e);
@@ -6791,6 +6790,10 @@ async function renderBookInfo(entry) {
   const оглавление = bookInfoToc(entry, manifest, (i, тут) => goRead(тут ? {} : { chapter: i }));
   if (оглавление) stream.appendChild(оглавление);
   window.scrollTo(0, 0);
+  // закрытая книга: владельцу — кому она открыта (ждёт сеть, поэтому после показа карточки)
+  bookAccessBlock(entry).then(блок => {
+    if (блок && stream.contains(box)) stream.insertBefore(блок, box.nextSibling);
+  }).catch(err => console.warn('«Кому открыта» не загрузилось:', err));
 }
 
 /* Уход из чтения (на полку, на карточку книги, в другую запись): поток статьи больше не
@@ -6994,12 +6997,13 @@ async function loadPrivateBooks() {
   if (!backendReady()) return [];
   try {
     if (!(await SB.isSignedIn())) return [];
-    const rows = await SB.rest('books?select=id,meta,storage_base,visibility');
+    const rows = await SB.rest('books?select=id,meta,storage_base,visibility,owner');
     // meta — это готовая запись реестра; id/base/private проставляем поверх неё
     return rows.map(r => Object.assign({}, r.meta || {}, {
       id: r.id,
       base: r.storage_base.endsWith('/') ? r.storage_base : r.storage_base + '/',
       visibility: r.visibility,
+      owner: r.owner,
       private: true,
     }));
   } catch (err) {
@@ -7020,7 +7024,13 @@ function composeLibrary() {
   const seen = new Set();
   library = [];
   for (const b of staticLibrary.concat(extraBooks)) {
-    if (seen.has(b.id)) continue;
+    if (seen.has(b.id)) {
+      /* Локальная победила, но копия есть и в бакете: карточке «Кому открыта» это нужно знать —
+         открыть другому человеку можно только то, что лежит в бакете. */
+      const kept = library.find(x => x.id === b.id);
+      if (b.private && kept && !kept.private) { kept.inBucket = true; kept.owner = b.owner; }
+      continue;
+    }
     seen.add(b.id);
     library.push(b);
   }
@@ -7112,13 +7122,37 @@ async function renderAccount() {
   }
   const user = await SB.currentUser();
   form.hidden = Boolean(user);
+  $('#acc-google').hidden = Boolean(user);
+  $('#acc-mail-toggle').hidden = Boolean(user);
+  if (!user) form.hidden = !accMailOpen;
+  $('#acc-guest').hidden = Boolean(user);
   out.hidden = !user;
   $('#acc-stats').hidden = true;
+  $('#acc-inbox').hidden = true;
   if (user) statIsAdmin().then(да => { $('#acc-stats').hidden = !да; if (да) statCheckOwner(); });
+  if (user) isNoteEditor().then(async да => {
+    if (!да) return;
+    const btn = $('#acc-inbox');
+    btn.hidden = false;
+    try {
+      const rows = await loadInbox();
+      const n = rows.filter(r => !r.review).length;
+      $('#acc-inbox-n').textContent = n ? ` · новых ${n}` : '';
+    } catch { /* число не главное — кнопка работает и без него */ }
+  });
   state.textContent = user
-    ? `Вход выполнен${user.email ? ' — ' + user.email : ''}. Непубличные книги, доступные вам, показаны в библиотеке.`
+    ? `Вы вошли${user.email ? ' как ' + user.email : ''}.`
     : 'Вход не выполнен.';
+  renderSyncLine();
 }
+let accMailOpen = false;   // вход по ссылке на почту — запасной путь, свёрнут под кнопкой
+$('#acc-google').addEventListener('click', googleSignIn);
+$('#acc-mail-toggle').addEventListener('click', () => {
+  accMailOpen = !accMailOpen;
+  $('#acc-form').hidden = !accMailOpen;
+  if (accMailOpen) setTimeout(() => $('#acc-email').focus(), 30);
+});
+$('#acc-inbox').addEventListener('click', () => openInbox());
 
 $('#btn-account').addEventListener('click', () => {
   $('#settings').hidden = true;
@@ -7153,7 +7187,11 @@ $('#acc-form').addEventListener('submit', async e => {
 });
 
 $('#acc-signout').addEventListener('click', async () => {
+  /* Заметки, сборники и место чтения остаются на устройстве (они и в аккаунте целы).
+     Войдёт другой аккаунт — синхронизированное прежним уберёт adoptAccount. */
   SB.signOut();
+  editorKnown = null;
+  clearTimeout(syncFlags.timer);
   await refreshLibrary();
   await renderAccount();
   document.body.dataset.view = 'library';
@@ -7454,6 +7492,719 @@ $('#ss-me').addEventListener('change', e => {
   toast(stat.me ? 'Это устройство не считается' : 'Открытия с этого устройства снова считаются');
 });
 
+/* ===== АККАУНТ: заметки, сборники и место чтения на всех устройствах (30.11.2026) =====
+   Замысел — BACKEND.md, «Заметки в аккаунте»; таблицы и лимиты — supabase/zametki.sql.
+
+   Пометки, сборники и место чтения по-прежнему живут в `settings` на устройстве: читалка
+   работает без сети и без входа точно как раньше. Вошёл читатель — устройство сверяется с
+   аккаунтом: отдаёт своё изменённое, забирает чужое (с другого устройства).
+
+   - Что изменилось, узнаём сами, а не по каждому месту правки: у каждой пометки и сборника
+     помним отпечаток того, что уже лежит в аккаунте (`syncMeta`). Отпечаток не сошёлся —
+     правка; запись пропала — её удалили. Так не нужно ловить все пути правки (цвет, теги,
+     перепривязка после переимпорта, удаление из списка, из редактора, из закладок).
+   - Кто новее, решает версия `edited` (мс): правка, сделанная позже, побеждает. Сервер
+     сравнивает так же (`marks_push`) — долго молчавшее устройство свежую правку не затрёт.
+   - ⚠️ `syncMeta` — НЕ в `settings`: настройки уходят в файл резервной копии, а отметки о
+     синхронизации чужие для другого устройства и после восстановления из копии врали бы.
+   - ⚠️ Смена аккаунта на устройстве: синхронизированное прежним аккаунтом с устройства
+     убираем (оно цело у него в аккаунте), иначе чужие заметки уехали бы в новый аккаунт.
+     Не синхронизированное (записано без входа) остаётся и уходит в новый — это и есть
+     «писал без входа, потом вошёл». */
+const SYNC_KEY = 'chitalka:sync';
+const MARK_LOCAL = new Set(['edited', 'orphan', 'moved']);   // версия отдельно; остальное — про текст на этом устройстве
+const SYNC_ID = /^[A-Za-z0-9_-]{1,40}$/;
+const SYNC_BOOK = /^[A-Za-z0-9_-]{1,80}$/;
+const NOTE_MAX = 2000;   // как в базе (marks_push)
+
+function loadSyncMeta() {
+  try { return JSON.parse(localStorage.getItem(SYNC_KEY) || 'null') || {}; } catch { return {}; }
+}
+var syncMeta = loadSyncMeta();   // { uid, marks:{книга/id:{v,h,err?}}, colls:{id:{v,h}}, pullAt, replyAt, stateH, replies:{книга/id:{status,reply,at,seen?}} }
+function saveSyncMeta() {
+  try { localStorage.setItem(SYNC_KEY, JSON.stringify(syncMeta)); } catch { /* приватный режим */ }
+}
+
+// строка, не зависящая от порядка ключей: одна и та же запись не должна выглядеть «изменённой»
+function stableStr(v) {
+  if (Array.isArray(v)) return '[' + v.map(stableStr).join(',') + ']';
+  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().filter(k => v[k] !== undefined)
+    .map(k => JSON.stringify(k) + ':' + stableStr(v[k])).join(',') + '}';
+  return JSON.stringify(v === undefined ? null : v);
+}
+// короткий отпечаток (cyrb53): строки целиком в localStorage не поместились бы — пометок тысячи
+function hashStr(str) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+function markData(m) {
+  const o = {};
+  for (const k of Object.keys(m)) if (!MARK_LOCAL.has(k)) o[k] = m[k];
+  return o;
+}
+const markHash = m => hashStr(stableStr(markData(m)));
+const collData = c => { const o = Object.assign({}, c); delete o.edited; return o; };
+const collHash = c => hashStr(stableStr(collData(c)));
+const markKey = (bid, id) => bid + '/' + id;
+
+/* Вошёл ли читатель — без сети: для решения «звать ли синхронизацию» и для подсказок. */
+const signedInNow = () => backendReady() && typeof SB.hasSession === 'function' && SB.hasSession();
+
+var syncFlags = { timer: 0, busy: null, again: false, full: false, lastFull: 0, lastOk: 0, err: null };
+
+/* Правка на устройстве → сверка через несколько секунд (несколько правок подряд — одна сверка).
+   full — ещё и забрать чужое: на старте, при входе, при возврате на вкладку. */
+function syncSoon(full = false) {
+  if (!signedInNow()) return;
+  if (full) syncFlags.full = true;
+  clearTimeout(syncFlags.timer);
+  syncFlags.timer = setTimeout(syncNow, full ? 300 : 4000);
+}
+
+async function syncNow() {
+  if (syncFlags.busy) { syncFlags.again = true; return syncFlags.busy; }
+  const full = syncFlags.full || Date.now() - syncFlags.lastFull > 5 * 60 * 1000;
+  syncFlags.full = false;
+  syncFlags.busy = (async () => {
+    const user = await SB.currentUser();
+    if (!user || !user.id) return;
+    adoptAccount(user.id);
+    const notes = [];
+    await pushMarks(notes);
+    let touched = new Set(), replies = 0;
+    if (full) {
+      touched = await pullMarks(user.id);
+      replies = await pullReplies(user.id);
+      syncFlags.lastFull = Date.now();
+    }
+    const stateChanged = await syncState(user.id, full);
+    saveSyncMeta();
+    saveSettings(true);
+    syncFlags.lastOk = Date.now();
+    syncFlags.err = null;
+    if (touched.size || stateChanged || replies) refreshAfterSync(touched, stateChanged);
+    if (notes.length) toast(notes[0]);
+    else if (replies) toast(replies === 1 ? 'Автор ответил на вашу заметку' : `Автор ответил на ваши заметки: ${replies}`);
+  })().catch(err => {
+    syncFlags.err = err;
+    console.warn('синхронизация с аккаунтом:', err);
+  }).finally(() => {
+    syncFlags.busy = null;
+    if (!$('#account').hidden) renderSyncLine();
+    if (syncFlags.again) { syncFlags.again = false; syncSoon(); }
+  });
+  return syncFlags.busy;
+}
+
+function adoptAccount(uid) {
+  if (syncMeta.uid === uid) return;
+  if (syncMeta.uid) {
+    const was = syncMeta.marks || {};
+    for (const bid of Object.keys(settings.marks || {})) {
+      settings.marks[bid] = settings.marks[bid].filter(m => !(was[markKey(bid, m.id)] && !was[markKey(bid, m.id)].err));
+      if (!settings.marks[bid].length) delete settings.marks[bid];
+    }
+    const wasC = syncMeta.colls || {};
+    settings.collections = (settings.collections || []).filter(c => !wasC[c.id]);
+    if (syncMeta.stateH) settings.last = {};
+    settings.collTombs = {};
+  }
+  syncMeta = { uid, marks: {}, colls: {}, replies: {} };
+  saveSyncMeta();
+  saveSettings(true);
+}
+
+/* ── пометки: отдать изменённое ── */
+function dirtyMarks(now) {
+  const seen = syncMeta.marks || (syncMeta.marks = {});
+  const rows = [], present = new Set();
+  for (const [bid, list] of Object.entries(settings.marks || {})) {
+    if (!SYNC_BOOK.test(bid) || !Array.isArray(list)) continue;
+    for (const m of list) {
+      if (!m || !SYNC_ID.test(m.id || '')) continue;
+      const key = markKey(bid, m.id);
+      present.add(key);
+      const h = markHash(m), s = seen[key];
+      if (s && s.h === h) continue;
+      // правка, у которой своё время новее последней сверки, его и несёт; иначе — «сейчас»
+      if (!s) m.edited = m.edited || m.ts || now;
+      else if (!((m.edited || 0) > s.v)) m.edited = Math.max(now, s.v + 1);
+      rows.push({ book: bid, id: m.id, edited: m.edited, data: markData(m), h });
+    }
+  }
+  for (const [key, s] of Object.entries(seen)) {
+    if (present.has(key)) continue;
+    const i = key.indexOf('/');
+    rows.push({ book: key.slice(0, i), id: key.slice(i + 1), edited: Math.max(now, s.v + 1), deleted: true });
+  }
+  return rows;
+}
+
+const PUSH_NOTES = {
+  blocked: 'Отправлять заметки автору вам сейчас недоступно. Заметка сохранена у вас.',
+  limit_shared: 'Сегодня автору уже отправлено 20 заметок — это предел на сутки. Заметка сохранена у вас; отправьте её завтра.',
+  note_too_long: `Заметка длиннее ${NOTE_MAX} знаков и в аккаунт не сохранилась — сократите её.`,
+  limit_total: 'В аккаунте уже 20 000 пометок — новые хранятся только на этом устройстве.',
+  too_big: 'Пометка слишком большая и в аккаунт не сохранилась.',
+};
+
+async function pushMarks(notes) {
+  const rows = dirtyMarks(Date.now());
+  for (let i = 0; i < rows.length; i += 400) {
+    const part = rows.slice(i, i + 400);
+    const res = await SB.rpc('marks_push', {
+      p_rows: part.map(r => r.deleted
+        ? { book: r.book, id: r.id, edited: r.edited, deleted: true }
+        : { book: r.book, id: r.id, edited: r.edited, data: r.data }),
+    });
+    const byKey = new Map((Array.isArray(res) ? res : []).map(x => [markKey(x.book, x.id), x]));
+    for (const r of part) {
+      const key = markKey(r.book, r.id), x = byKey.get(key);
+      if (!x) continue;
+      if (r.deleted) { if (x.status !== 'error') delete syncMeta.marks[key]; continue; }
+      let h = r.h;   // отпечаток ОТПРАВЛЕННОГО: правка, сделанная пока шёл запрос, уйдёт следующей сверкой
+      if (x.refused) {
+        const m = findMark(r.id, r.book);
+        if (m && m.shared) m.shared = false;
+        h = hashStr(stableStr(Object.assign({}, r.data, { shared: false })));
+        if (PUSH_NOTES[x.refused]) notes.push(PUSH_NOTES[x.refused]);
+      }
+      if (x.status === 'error') {
+        syncMeta.marks[key] = { v: r.edited, h, err: x.error || 'error' };
+        if (PUSH_NOTES[x.error]) notes.push(PUSH_NOTES[x.error]);
+      } else {
+        syncMeta.marks[key] = { v: r.edited, h };
+      }
+    }
+  }
+}
+
+/* ── пометки: забрать с других устройств ──
+   Берём строки, изменённые после прошлой сверки, с запасом в две минуты: транзакции на
+   сервере завершаются не строго по порядку времени, и строка с более ранним updated_at
+   могла появиться позже. Повтор безвреден — решает версия. */
+async function pullMarks(uid) {
+  const since = syncMeta.pullAt ? new Date(Date.parse(syncMeta.pullAt) - 120000).toISOString() : null;
+  const touched = new Set();
+  let maxAt = syncMeta.pullAt || null;
+  for (let offset = 0; ; offset += 1000) {
+    const rows = await SB.rest('user_marks?select=book_id,mark_id,data,edited,deleted,updated_at'
+      + '&user_id=eq.' + encodeURIComponent(uid)
+      + (since ? '&updated_at=gt.' + encodeURIComponent(since) : '')
+      + '&order=updated_at.asc,book_id.asc,mark_id.asc&limit=1000&offset=' + offset);
+    if (!Array.isArray(rows)) break;
+    for (const row of rows) {
+      if (applyPulledMark(row)) touched.add(row.book_id);
+      if (!maxAt || row.updated_at > maxAt) maxAt = row.updated_at;
+    }
+    if (rows.length < 1000) break;
+  }
+  syncMeta.pullAt = maxAt;
+  return touched;
+}
+
+function applyPulledMark(row) {
+  const bid = row.book_id, id = row.mark_id, key = markKey(bid, id);
+  const v = Number(row.edited) || 0;
+  const list = settings.marks[bid] || [];
+  const i = list.findIndex(m => m.id === id);
+  const local = i >= 0 ? list[i] : null;
+  const s = syncMeta.marks[key];
+  const dirty = local && (!s || markHash(local) !== s.h);
+  if (row.deleted) {
+    if (local && dirty && (local.edited || 0) > v) { delete syncMeta.marks[key]; return false; }   // своё новее — уйдёт следующей сверкой
+    delete syncMeta.marks[key];
+    if (!local) return false;
+    list.splice(i, 1);
+    if (!list.length) delete settings.marks[bid];
+    return true;
+  }
+  const data = row.data && typeof row.data === 'object' ? row.data : {};
+  if (!local) {
+    if (s && s.v >= v) return false;   // удалили здесь, удаление ещё не ушло
+    const m = Object.assign({}, data, { id, edited: v });
+    (settings.marks[bid] || (settings.marks[bid] = [])).push(m);
+    syncMeta.marks[key] = { v, h: markHash(m) };
+    return true;
+  }
+  if (v > (local.edited || 0) || (!dirty && v > (s ? s.v : 0))) {
+    for (const k of Object.keys(local)) if (!MARK_LOCAL.has(k) && !(k in data)) delete local[k];
+    Object.assign(local, data, { id, edited: v });   // тот же объект: на него ссылаются списки и сборники
+    syncMeta.marks[key] = { v, h: markHash(local) };
+    return true;
+  }
+  if (!dirty && s) s.v = Math.max(s.v, v);
+  return false;
+}
+
+/* ── ответы автора на мои заметки ── */
+async function pullReplies(uid) {
+  const first = !syncMeta.replyAt;
+  const rows = await SB.rest('mark_reviews?select=book_id,mark_id,status,reply,updated_at'
+    + '&user_id=eq.' + encodeURIComponent(uid)
+    + (syncMeta.replyAt ? '&updated_at=gt.' + encodeURIComponent(syncMeta.replyAt) : '')
+    + '&order=updated_at.asc&limit=1000');
+  if (!Array.isArray(rows)) return 0;
+  const replies = syncMeta.replies || (syncMeta.replies = {});
+  let fresh = 0;
+  for (const r of rows) {
+    replies[markKey(r.book_id, r.mark_id)] = { status: r.status, reply: r.reply || '', at: r.updated_at };
+    if (!syncMeta.replyAt || r.updated_at > syncMeta.replyAt) syncMeta.replyAt = r.updated_at;
+    fresh++;
+  }
+  return first ? 0 : fresh;   // при самой первой сверке старые ответы — не новость
+}
+const replyOf = (bid, id) => (syncMeta.replies || {})[markKey(bid, id)] || null;
+
+/* ── сборники и место чтения: одна запись на читателя ── */
+function stampCollections(now) {
+  const seen = syncMeta.colls || (syncMeta.colls = {});
+  const tombs = settings.collTombs || (settings.collTombs = {});
+  const here = new Set();
+  for (const c of settings.collections || []) {
+    if (!c || !c.id) continue;
+    here.add(c.id);
+    const s = seen[c.id];
+    if (s && s.h === collHash(c)) continue;
+    if (!s) c.edited = c.edited || c.ts || now;
+    else if (!((c.edited || 0) > s.v)) c.edited = Math.max(now, s.v + 1);
+  }
+  for (const id of Object.keys(seen)) {
+    if (here.has(id)) continue;
+    tombs[id] = Math.max(now, seen[id].v + 1);   // удалён на этом устройстве
+    delete seen[id];
+  }
+}
+const lastTs = v => (v && typeof v === 'object' ? Number(v.ts) || 0 : 0);
+const lastDone = v => (v && typeof v === 'object' ? Number(v.done) || 0 : 0);
+
+function mergeState(a, b) {
+  const last = Object.assign({}, (b && b.last) || {});
+  for (const [id, v] of Object.entries((a && a.last) || {})) {
+    const w = last[id];
+    const keep = (w === undefined || lastTs(v) >= lastTs(w)) ? v : w;
+    last[id] = keep && typeof keep === 'object' ? Object.assign({}, keep) : keep;
+    // «дочитано» не снимается: прочитал на телефоне — прочитано и на компьютере
+    const d = Math.max(lastDone(v), lastDone(w));
+    if (d && last[id] && typeof last[id] === 'object') last[id].done = d;
+  }
+  const tombs = Object.assign({}, (b && b.collTombs) || {});
+  for (const [id, t] of Object.entries((a && a.collTombs) || {})) tombs[id] = Math.max(tombs[id] || 0, Number(t) || 0);
+  const ver = c => c.edited || c.ts || 0;
+  const byId = new Map();
+  const order = [];
+  for (const c of [...((a && a.collections) || []), ...((b && b.collections) || [])]) {
+    if (!c || !c.id) continue;
+    const was = byId.get(c.id);
+    if (!was) order.push(c.id);
+    if (!was || ver(c) > ver(was)) byId.set(c.id, c);
+  }
+  const collections = order.map(id => byId.get(id)).filter(c => !(tombs[c.id] >= ver(c)));
+  // надгробия старше полугода больше не нужны: столько ни одно устройство без сети не живёт
+  const old = Date.now() - 183 * 864e5;
+  for (const id of Object.keys(tombs)) if (tombs[id] < old) delete tombs[id];
+  return { last, collections, collTombs: tombs };
+}
+const stateLocal = () => ({ last: settings.last || {}, collections: settings.collections || [], collTombs: settings.collTombs || {} });
+
+async function syncState(uid, pull) {
+  stampCollections(Date.now());
+  const hLocal = hashStr(stableStr(stateLocal()));
+  if (!pull && hLocal === syncMeta.stateH) return false;
+  const rows = await SB.rest('user_state?select=data&user_id=eq.' + encodeURIComponent(uid));
+  const remote = Array.isArray(rows) && rows[0] && rows[0].data ? rows[0].data : {};
+  const merged = mergeState(stateLocal(), remote);
+  const hMerged = hashStr(stableStr(merged));
+  if (hMerged !== hashStr(stableStr(remote))) {
+    await SB.rest('user_state?on_conflict=user_id', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({ user_id: uid, data: merged }),
+    });
+  }
+  // пока шёл запрос, читатель мог листать дальше — сливаем ещё раз со свежим своим
+  const now = mergeState(stateLocal(), merged);
+  settings.last = now.last;
+  settings.collections = now.collections;
+  settings.collTombs = now.collTombs;
+  syncMeta.colls = {};
+  for (const c of settings.collections) syncMeta.colls[c.id] = { v: c.edited || c.ts || 0, h: collHash(c) };
+  syncMeta.stateH = hashStr(stableStr(stateLocal()));
+  return hMerged !== hLocal;
+}
+
+/* Пришло с другого устройства — показать, не дёргая читающего. */
+function refreshAfterSync(touched, stateChanged) {
+  if (book && bookId && touched.has(bookId)) {
+    repaintMarks();
+    applyMarks();
+    updateBookmarkBtn();
+    buildMarkPanel();
+  }
+  if (!$('#clips').hidden) renderClips();
+  if (stateChanged && onShelf) onLibraryChanged();
+}
+
+function renderSyncLine() {
+  const line = $('#acc-sync');
+  if (!line) return;
+  if (!signedInNow()) { line.hidden = true; return; }
+  line.hidden = false;
+  if (syncFlags.err) line.textContent = 'Не удалось сверить с аккаунтом: ' + (syncFlags.err.message || 'нет связи') + '. Всё сохранено на устройстве, сверка повторится сама.';
+  else if (syncFlags.busy) line.textContent = 'Сверяю с аккаунтом…';
+  else if (syncFlags.lastOk) line.textContent = 'Заметки, сборники и место чтения сверены с аккаунтом в '
+    + new Date(syncFlags.lastOk).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) + '.';
+  else line.textContent = 'Заметки, сборники и место чтения хранятся в аккаунте и видны на всех ваших устройствах.';
+}
+
+// вернулись на вкладку или появилась сеть — забрать то, что записали на другом устройстве
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && Date.now() - syncFlags.lastFull > 60 * 1000) syncSoon(true);
+});
+window.addEventListener('online', () => syncSoon(true));
+
+/* ===== «Отправить автору»: в редакторе пометки ===== */
+function renderMarkShare(bid, m) {
+  const row = $('#mark-share-row'), box = $('#mark-shared'), hint = $('#mark-share-hint');
+  const e = library.find(b => b.id === bid);
+  const mail = book && bid === bookId && book.feedbackEmail;
+  row.hidden = !backendReady() && !mail;
+  box.checked = !!m.shared;
+  hint.innerHTML = '';
+  const signed = signedInNow();
+  box.disabled = !signed;
+  if (!signed) {
+    hint.append('Чтобы отправить автору, войдите в аккаунт. ');
+    if (backendReady()) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'link-btn';
+      b.textContent = 'Войти через Google';
+      b.addEventListener('click', () => { saveMarkEditor(true); googleSignIn(); });
+      hint.append(b);
+    }
+    if (mail) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'link-btn';
+      b.textContent = 'Или написать письмом';
+      b.addEventListener('click', () => mailMark(bid, m));
+      hint.append(' ', b);
+    }
+  } else {
+    hint.textContent = 'Автор увидит выделенный фрагмент, место в ' + (e && kindOf(e) === 'article' ? 'статье' : 'книге')
+      + ', заметку и ваше имя с почтой — чтобы мог ответить. Ответ придёт сюда же.';
+  }
+  const r = replyOf(bid, m.id), out = $('#mark-reply');
+  out.hidden = !r;
+  if (r) {
+    out.innerHTML = '';
+    const st = document.createElement('div');
+    st.className = 'mark-reply-status ' + (r.status === 'rejected' ? 'is-no' : 'is-yes');
+    st.textContent = 'Ответ автора: ' + (r.status === 'rejected' ? 'не принято' : 'принято');
+    out.appendChild(st);
+    if (r.reply) {
+      const t = document.createElement('p');
+      t.className = 'mark-reply-text';
+      t.textContent = r.reply;
+      out.appendChild(t);
+    }
+    if (!r.seen) { r.seen = true; saveSyncMeta(); }
+  }
+}
+
+/* Без входа у книги с адресом — прежний путь: письмо с местом и заметкой. */
+function mailMark(bid, m) {
+  if (!book || bid !== bookId || !book.feedbackEmail) return;
+  const ch = book.chapters[m.chapter] || {};
+  const body = [
+    `Книга: ${pickTitle(book.title)} (${bid})`,
+    `Глава: ${ch.file || ''} — ${pickTitle(ch.title || '')}`,
+    `Абзац: ${m.sector}${m.page != null ? ` (стр. ${m.page})` : ''}${m.lang ? ', язык: ' + m.lang : ''}`,
+    '',
+    m.text ? `Фрагмент:\n«${m.text.slice(0, 400)}»\n` : '',
+    'Заметка:',
+    $('#mark-note').value.trim(),
+  ].join('\n');
+  location.href = `mailto:${book.feedbackEmail}?subject=${encodeURIComponent('Заметка: ' + pickTitle(book.title))}&body=${encodeURIComponent(body)}`;
+}
+
+function googleSignIn() {
+  try { SB.signInWith('google', location.origin + location.pathname + location.search); }
+  catch (err) { toast('Вход недоступен: ' + err.message); }
+}
+
+/* ===== «Заметки читателей» — входящие для редактора (хозяина) ===== */
+let inboxRows = [];
+let inboxUI = { only: 'new', book: '' };
+let editorKnown = null;   // null — не спрашивали; true/false — ответ базы
+
+async function isNoteEditor() {
+  if (!signedInNow()) return false;
+  if (editorKnown !== null) return editorKnown;
+  try {
+    const rows = await SB.rest('note_editors?select=book_id&limit=1');
+    editorKnown = Array.isArray(rows) && rows.length > 0;
+  } catch { editorKnown = false; }
+  return editorKnown;
+}
+
+async function loadInbox() {
+  const rows = await SB.rest('user_marks?select=user_id,book_id,mark_id,data,author_email,author_name,shared_at,updated_at,'
+    + 'mark_reviews(status,reply,updated_at)&shared=is.true&deleted=is.false&order=shared_at.desc.nullslast&limit=1000');
+  inboxRows = (Array.isArray(rows) ? rows : []).map(r => {
+    const rv = Array.isArray(r.mark_reviews) ? r.mark_reviews[0] : r.mark_reviews;
+    return Object.assign(r, { review: rv || null });
+  });
+  return inboxRows;
+}
+
+async function openInbox(bid = '') {
+  inboxUI.book = bid;
+  $('#account').hidden = true;
+  openOverlay($('#inbox'));
+  $('#inbox-body').innerHTML = '<p class="sharh-wait">Загрузка…</p>';
+  try { await loadInbox(); }
+  catch (err) { $('#inbox-body').innerHTML = ''; $('#inbox-body').append('Не загрузилось: ' + err.message); return; }
+  renderInbox();
+}
+
+function renderInbox() {
+  const body = $('#inbox-body'), chips = $('#inbox-filters');
+  body.innerHTML = ''; chips.innerHTML = '';
+  const fresh = inboxRows.filter(r => !r.review);
+  $('#inbox-count').textContent = fresh.length ? `· новых ${fresh.length}` : '';
+  const chip = (label, on, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'chip' + (on ? ' on' : '');
+    b.textContent = label; b.addEventListener('click', fn);
+    chips.appendChild(b);
+  };
+  chip(`Новые ${fresh.length}`, inboxUI.only === 'new', () => { inboxUI.only = 'new'; renderInbox(); });
+  chip(`Все ${inboxRows.length}`, inboxUI.only === 'all', () => { inboxUI.only = 'all'; renderInbox(); });
+  const books = [...new Set(inboxRows.map(r => r.book_id))];
+  if (books.length > 1 || inboxUI.book) {
+    chip('Все книги', !inboxUI.book, () => { inboxUI.book = ''; renderInbox(); });
+    for (const bid of books) chip(bookTitleById(bid), inboxUI.book === bid, () => { inboxUI.book = bid; renderInbox(); });
+  }
+  const list = inboxRows.filter(r => (inboxUI.only === 'all' || !r.review) && (!inboxUI.book || r.book_id === inboxUI.book));
+  if (!list.length) {
+    const p = document.createElement('p');
+    p.className = 'about-line';
+    p.textContent = inboxUI.only === 'new' ? 'Новых заметок нет.' : 'Читатели пока ничего не отправили.';
+    body.appendChild(p);
+  }
+  for (const r of list) body.appendChild(inboxItem(r));
+  const bl = document.createElement('button');
+  bl.type = 'button'; bl.className = 'link-btn inbox-blocked-btn';
+  bl.textContent = 'Заблокированные читатели';
+  bl.addEventListener('click', renderBlocked);
+  body.appendChild(bl);
+}
+
+function inboxItem(r) {
+  const m = Object.assign({ chapter: 0 }, r.data || {});
+  const li = document.createElement('div');
+  li.className = 'inbox-item' + (r.review ? ' is-done' : '');
+  const where = document.createElement('div');
+  where.className = 'bm-meta';
+  where.textContent = markPlace(r.book_id, m, true);
+  li.appendChild(where);
+  if (m.text) {
+    const q = document.createElement('blockquote');
+    q.className = 'mark-text';
+    q.textContent = m.text;
+    li.appendChild(q);
+  }
+  const note = document.createElement('p');
+  note.className = 'inbox-note';
+  note.textContent = m.note || '(без текста — только выделение)';
+  li.appendChild(note);
+  const who = document.createElement('div');
+  who.className = 'inbox-who';
+  who.textContent = [r.author_name, r.author_email].filter(Boolean).join(' · ')
+    + (r.shared_at ? ' · ' + new Date(r.shared_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) : '');
+  li.appendChild(who);
+
+  const reply = document.createElement('textarea');
+  reply.rows = 2; reply.maxLength = NOTE_MAX;
+  reply.placeholder = 'Ответ читателю (не обязательно) — он увидит его под своей заметкой';
+  reply.value = (r.review && r.review.reply) || '';
+  li.appendChild(reply);
+  if (r.review) {
+    const st = document.createElement('div');
+    st.className = 'mark-reply-status ' + (r.review.status === 'rejected' ? 'is-no' : 'is-yes');
+    st.textContent = r.review.status === 'rejected' ? 'Вы ответили: не принято' : 'Вы ответили: принято';
+    li.appendChild(st);
+  }
+  const acts = document.createElement('div');
+  acts.className = 'inbox-actions';
+  const btn = (label, cls, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'chip' + (cls ? ' ' + cls : '');
+    b.textContent = label; b.addEventListener('click', fn);
+    acts.appendChild(b); return b;
+  };
+  const answer = async status => {
+    try {
+      const me = await SB.currentUser();
+      await SB.rest('mark_reviews?on_conflict=user_id,book_id,mark_id', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({ user_id: r.user_id, book_id: r.book_id, mark_id: r.mark_id, status,
+          reply: reply.value.trim() || null, reviewer: me && me.id }),
+      });
+      r.review = { status, reply: reply.value.trim() };
+      toast(status === 'rejected' ? 'Отмечено: не принято' : 'Отмечено: принято');
+      renderInbox();
+    } catch (err) { toast('Не сохранилось: ' + err.message); }
+  };
+  btn('Принять', 'on', () => answer('accepted'));
+  btn('Не принять', '', () => answer('rejected'));
+  btn('К месту в тексте', '', () => {
+    const запись = library.find(b => b.id === r.book_id);
+    if (!запись) { toast('Этой книги нет на вашей полке'); return; }
+    $('#inbox').hidden = true;
+    consumeOverlayMark();
+    navPush('?book=' + encodeURIComponent(r.book_id));
+    openBook(запись, { chapter: m.chapter, sector: m.sector });
+  });
+  if (r.user_id !== (syncMeta.uid || '')) {
+    btn('Заблокировать', 'inbox-block', async () => {
+      const кто = r.author_name || r.author_email || 'этого читателя';
+      if (!confirm(`Заблокировать ${кто}? Его заметки исчезнут из этого списка, новые не придут. Снять блокировку можно в любой момент.`)) return;
+      try {
+        await SB.rest('note_blocked', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+          body: JSON.stringify({ user_id: r.user_id, email: r.author_email || null, name: r.author_name || null }),
+        });
+        inboxRows = inboxRows.filter(x => x.user_id !== r.user_id);
+        toast('Заблокирован');
+        renderInbox();
+      } catch (err) { toast('Не получилось: ' + err.message); }
+    });
+  }
+  li.appendChild(acts);
+  return li;
+}
+
+async function renderBlocked() {
+  const body = $('#inbox-body');
+  body.innerHTML = '<p class="sharh-wait">Загрузка…</p>';
+  $('#inbox-filters').innerHTML = '';
+  let rows = [];
+  try { rows = await SB.rest('note_blocked?select=user_id,email,name,created_at&order=created_at.desc'); }
+  catch (err) { body.textContent = 'Не загрузилось: ' + err.message; return; }
+  body.innerHTML = '';
+  const back = document.createElement('button');
+  back.type = 'button'; back.className = 'link-btn';
+  back.textContent = '← К заметкам';
+  back.addEventListener('click', () => openInbox(inboxUI.book));
+  body.appendChild(back);
+  if (!rows.length) { const p = document.createElement('p'); p.className = 'about-line'; p.textContent = 'Заблокированных нет.'; body.appendChild(p); }
+  for (const b of rows) {
+    const li = document.createElement('div');
+    li.className = 'inbox-item';
+    li.textContent = [b.name, b.email].filter(Boolean).join(' · ') || b.user_id;
+    const un = document.createElement('button');
+    un.type = 'button'; un.className = 'link-btn';
+    un.textContent = 'Снять блокировку';
+    un.addEventListener('click', async () => {
+      try {
+        await SB.rest('note_blocked?user_id=eq.' + encodeURIComponent(b.user_id), { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
+        li.remove(); toast('Блокировка снята');
+      } catch (err) { toast('Не получилось: ' + err.message); }
+    });
+    li.append(' ', un);
+    body.appendChild(li);
+  }
+}
+
+/* ===== «Кому открыта» — закрытая книга по почте (в карточке книги, только владельцу) ===== */
+async function bookAccessBlock(entry) {
+  if (!(entry.private || entry.local || entry.inBucket) || !signedInNow()) return null;
+  const box = document.createElement('section');
+  box.className = 'bookinfo-access';
+  const h = document.createElement('h3');
+  h.textContent = 'Кому открыта';
+  box.appendChild(h);
+  if (!(entry.private || entry.inBucket)) {
+    const p = document.createElement('p');
+    p.className = 'about-line';
+    p.textContent = 'Книга пока только на этом компьютере. Чтобы открыть её другому человеку, её надо выложить '
+      + `в закрытое хранилище — попросите Claude: «выложи закрытую книгу ${entry.id}».`;
+    box.appendChild(p);
+    return box;
+  }
+  const me = await SB.currentUser();
+  if (!me || me.id !== entry.owner) return null;
+  const list = document.createElement('div');
+  list.className = 'access-list';
+  const form = document.createElement('form');
+  form.className = 'access-form';
+  const input = document.createElement('input');
+  input.type = 'email'; input.placeholder = 'почта человека (Google)'; input.required = true;
+  guardAutofill(input);
+  const add = document.createElement('button');
+  add.type = 'submit'; add.className = 'primary'; add.textContent = 'Открыть';
+  form.append(input, add);
+  const note = document.createElement('p');
+  note.className = 'about-line acc-note';
+  note.textContent = 'Человек войдёт через Google под этой почтой и увидит книгу у себя на полке. Закрыть — крестик у почты.';
+  box.append(list, form, note);
+  const draw = async () => {
+    list.textContent = 'Загрузка…';
+    let rows = [];
+    try { rows = await SB.rest('book_access?select=email,created_at&book_id=eq.' + encodeURIComponent(entry.id) + '&order=created_at'); }
+    catch (err) { list.textContent = 'Не загрузилось: ' + err.message; return; }
+    list.innerHTML = '';
+    if (!rows.length) list.textContent = 'Только вам.';
+    for (const r of rows) {
+      const li = document.createElement('div');
+      li.className = 'access-item';
+      li.append(r.email + ' ');
+      const x = document.createElement('button');
+      x.type = 'button'; x.className = 'link-btn'; x.textContent = '✕ закрыть';
+      x.title = 'Закрыть книгу для ' + r.email;
+      x.addEventListener('click', async () => {
+        if (!confirm(`Закрыть книгу для ${r.email}?`)) return;
+        try {
+          await SB.rest('book_access?book_id=eq.' + encodeURIComponent(entry.id) + '&email=eq.' + encodeURIComponent(r.email),
+            { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
+          toast('Закрыто для ' + r.email); draw();
+        } catch (err) { toast('Не получилось: ' + err.message); }
+      });
+      li.appendChild(x);
+      list.appendChild(li);
+    }
+  };
+  form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const email = input.value.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast('Проверьте почту'); return; }
+    add.disabled = true;
+    try {
+      await SB.rest('book_access', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Prefer: 'resolution=ignore-duplicates,return=minimal' },
+        body: JSON.stringify({ book_id: entry.id, email, granted_by: me.id }),
+      });
+      input.value = '';
+      toast('Открыто для ' + email);
+      draw();
+    } catch (err) { toast('Не получилось: ' + err.message); }
+    finally { add.disabled = false; }
+  });
+  draw();
+  return box;
+}
+
 /* ===== старт ===== */
 /* Место в тексте читалка помнит и восстанавливает сама (settings.last), а на полке всегда
    встаёт наверх. Браузерное восстановление прокрутки при шаге по истории только мешает:
@@ -7513,8 +8264,10 @@ async function init() {
   if (authBack) {
     toast(authBack.status === 'signed-in'
       ? 'Вход выполнен'
-      : 'Ссылка не сработала: ' + (authBack.message || 'срок истёк'));
+      : 'Вход не удался: ' + (authBack.message || 'срок ссылки истёк'));
   }
+  // вошёл — сверить заметки, сборники и место чтения с аккаунтом (не держит первый показ)
+  if (signedInNow()) syncSoon(true);
 }
 
 init();
