@@ -7575,6 +7575,7 @@ async function renderAccount() {
   state.textContent = user
     ? `Вы вошли${user.email ? ' как ' + user.email : ''}.`
     : 'Вход не выполнен.';
+  renderAccBtn(user);
   renderSyncLine();
 }
 let accMailOpen = false;   // вход по ссылке на почту — запасной путь, свёрнут под кнопкой
@@ -7588,6 +7589,27 @@ $('#acc-inbox').addEventListener('click', () => openInbox());
 
 $('#btn-account').addEventListener('click', () => {
   $('#settings').hidden = true;
+  renderAccount();
+  openOverlay($('#account'));
+});
+
+/* Значок аккаунта в шапке (02.12.2026, хозяин: вход «спрятан далеко» — был только в самом низу
+   настроек). Не вошёл — человечек, вошёл — первая буква имени; открывает то же окно «Аккаунт». */
+function renderAccBtn(user) {
+  const b = $('#btn-acc');
+  if (!backendReady()) { b.hidden = true; return; }
+  b.hidden = false;
+  const meta = (user && user.user_metadata) || {};
+  const name = user ? String(meta.full_name || meta.name || user.email || '').trim() : '';
+  const letter = name ? Array.from(name)[0].toUpperCase() : '';
+  b.classList.toggle('is-in', Boolean(user));
+  b.querySelector('.ico').style.display = letter ? 'none' : '';
+  const init = b.querySelector('.acc-initial');
+  init.hidden = !letter;
+  init.textContent = letter;
+  b.title = user ? 'Аккаунт' + (user.email ? ': ' + user.email : '') : 'Войти — заметки будут на всех ваших устройствах';
+}
+$('#btn-acc').addEventListener('click', () => {
   renderAccount();
   openOverlay($('#account'));
 });
@@ -8902,6 +8924,7 @@ async function init() {
   if (backendReady()) { try { authBack = SB.consumeAuthCallback(); } catch { /* не мешаем старту */ } }
   // вернулись с входа через Google — на то место, откуда уходили
   if (!authBack) { try { sessionStorage.removeItem(AUTH_BACK); } catch { /* нет — и ладно */ } }
+  if (backendReady()) SB.currentUser().then(renderAccBtn, () => renderAccBtn(null));
   if (authBack) {
     try {
       const было = sessionStorage.getItem(AUTH_BACK);

@@ -129,6 +129,14 @@ body[data-view="library"] #progress { display: none; }
 /* значок шире прежнего эмодзи на пару пикселей — возвращаем их полями, иначе на телефоне
    название главы в шапке сжимается до «Во…» */
 #topbar button { padding-inline: 0.4rem; }
+/* значок аккаунта: вошёл — кружок с первой буквой имени той же высоты, что значки */
+#btn-acc .acc-initial {
+  display: flex; align-items: center; justify-content: center;
+  width: 1.4rem; height: 1.4rem; margin: 0.05rem 0;
+  border-radius: 50%; background: var(--accent); color: var(--bg);
+  font-size: 0.8rem; font-weight: bold; line-height: 1;
+}
+#btn-acc .acc-initial[hidden] { display: none; }
 #topbar #btn-warn .ico { display: inline-block; width: 1.05rem; height: 1.05rem; margin: 0; }
 .vs-btn .ico { display: block; }
 .review-badge .ico { width: 0.82rem; height: 0.82rem; stroke-width: 2.6; }
