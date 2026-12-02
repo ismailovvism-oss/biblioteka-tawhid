@@ -2708,7 +2708,11 @@ body.razbor-open { overflow: hidden; }
 .rz-tag .ico { width: 1em; height: 1em; }
 
 /* ===== Заметки в аккаунте, «Отправить автору», «Заметки читателей», «Кому открыта» (30.11.2026) ===== */
-.acc-google { display: block; width: 100%; margin: 0.6rem 0 0.3rem; }
+.acc-google {
+  display: block; width: 100%; margin: 0.6rem 0 0.3rem; padding: 0.6rem 0.8rem;
+  border: 1px solid var(--accent); border-radius: 8px; background: var(--accent); color: #fff;
+  font: inherit; font-weight: bold; cursor: pointer;
+}
 #acc-mail-toggle { display: block; margin: 0 auto 0.5rem; font-size: 0.85rem; }
 .acc-sync { font-size: 0.85rem; color: var(--muted); }
 .mark-share { margin: 0.5rem 0 0.2rem; }
