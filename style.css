@@ -700,6 +700,24 @@ body[data-gloss][data-gloss-ok] .pair.gl-unverified {
   border-radius: 6px;
   color: var(--accent);
 }
+/* карточка слова по касанию (блок «СЛОВО ПО КАСАНИЮ») */
+#gl-pop { width: min(20rem, 90vw); }
+#gl-pop-word { font-size: 1.15rem; }
+.gl-pop-head { align-items: center; }
+.gl-pop-icon {
+  display: inline-flex;
+  margin-left: auto;
+  padding: 0.25rem;
+  border: 0;
+  border-radius: 6px;
+  color: var(--accent);
+}
+#gl-pop-gloss, #gl-pop-mt { margin-top: 0.2rem; color: var(--fg); }
+#gl-pop-mt small { display: block; margin-top: 0.15rem; color: var(--muted); font-size: 0.75rem; }
+.gl-pop-actions { flex-wrap: wrap; }
+.gl-pop-actions .ico { width: 1em; height: 1em; vertical-align: -0.15em; }
+#gl-pop-slow[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+#gl-pop-save:disabled { color: var(--muted); }
 
 /* ── глоссарий (SPEC 3.4f): термин — слово с пунктиром, статья — плашка ── */
 .gterm {
@@ -1121,6 +1139,15 @@ mark.hl.has-note { box-shadow: inset 0 -0.14em 0 var(--accent); }
   font-size: 0.85rem;
 }
 #sel-toolbar .swatch { border-color: rgba(255, 255, 255, 0.5); }
+/* сенсорный экран: панель внизу, а не над выделением — там меню браузера (showSelToolbar) */
+#sel-toolbar.sel-bottom {
+  left: 50%;
+  bottom: calc(3.4rem + env(safe-area-inset-bottom));   /* над панелью «‹ стр. N ›», как #mtsel-bar */
+  transform: translateX(-50%);
+  max-width: calc(100vw - 1rem);
+  flex-wrap: wrap;
+  justify-content: center;
+}
 
 /* ===== переход к странице ===== */
 #page-popover {

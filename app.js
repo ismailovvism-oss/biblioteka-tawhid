@@ -40,6 +40,12 @@ const DEFAULTS = {
      func — рисовать ли служебные слова (в данных они есть всегда);
      onlyVerified — не рисовать секторы, которых человек не выверял. */
   gloss: { on: false, size: 0.62, dim: 0.62, func: true, onlyVerified: false },
+  /* слово по касанию (блок «СЛОВО ПО КАСАНИЮ»): auto — в иностранных языках, кроме
+     арабского; all — и в арабском; off — выключено. Арабский по умолчанию выключен:
+     в исламских книгах касание каждого слова открывало бы машинный перевод. */
+  wordTap: 'auto',
+  wordTapHint: false,  // подсказку «мимо слов — как раньше» показали
+  ttsSlow: false,      // озвучка медленнее
   marks: {},           // bookId → [пометка] — см. «пометки» ниже
   collections: [],     // сквозные тематические сборники из пометок
   // ↓ старые ключи: читаются один раз при миграции в marks и больше не пишутся
@@ -1751,6 +1757,8 @@ stream.addEventListener('click', e => {
   // тап по выделению открывает его правку (цвет, заметка, теги, сборники), а не удаляет:
   // случайно снести мысль одним касанием — слишком дорого
   if (hl && window.getSelection().isCollapsed) { openMarkEditor(hl.dataset.mark); return; }
+  // слово изучаемого языка — карточка слова; касание мимо слов идёт дальше, как раньше
+  if (wordTapCard(e)) return;
   // одноязычный режим: тап по паре раскрывает/прячет второй язык (не мешаем выделению)
   if (settings.visibility !== 'both' && window.getSelection().isCollapsed) {
     const pairEl = e.target.closest('.pair');
@@ -2553,10 +2561,16 @@ function markRow(m, bid, { compact = false } = {}) {
 $('#btn-bookmark').addEventListener('click', toggleActiveBookmark);
 
 /* ===== плавающая панель над выделением ===== */
+/* На сенсорном экране панель — внизу экрана, а не над выделением: над выделением браузер
+   рисует своё меню «Копировать / Поиск / Поделиться», и оно закрывало нашу панель целиком.
+   Системное меню не сдвинуть, поэтому уходим мы (как панель режима перевода, `#mtsel-bar`). */
 function showSelToolbar(range) {
   const bar = $('#sel-toolbar');
-  const r = range.getBoundingClientRect();
   bar.hidden = false;
+  const bottom = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  bar.classList.toggle('sel-bottom', bottom);
+  if (bottom) { bar.style.top = ''; bar.style.left = ''; return; }
+  const r = range.getBoundingClientRect();
   bar.style.top = Math.max(4, r.top - bar.offsetHeight - 6) + 'px';
   bar.style.left = Math.min(window.innerWidth - bar.offsetWidth - 6,
     Math.max(6, r.left + r.width / 2 - bar.offsetWidth / 2)) + 'px';
@@ -3174,34 +3188,251 @@ function setGlossMode(on) {
 
 bindClick('#btn-gloss', () => setGlossMode(!settings.gloss.on));
 
-/* Тап по подписанному слову: показать перевод целиком. В строке длинная глосса
-   срезается многоточием, и без этого её было бы не прочитать вовсе. */
-let glPop = null;
+/* ===== СЛОВО ПО КАСАНИЮ =====================================================
+ * Касание слова изучаемого языка — карточка: перевод в этом месте, озвучка слова,
+ * предложения и абзаца, «В мои слова». Как в Smart Book: простое касание, без режима
+ * и без выделения. Простое касание целиком наше — системного меню браузера при нём не
+ * бывает (оно приходит с долгим нажатием и выделением, см. «РЕЖИМ ПЕРЕВОДА»).
+ *
+ * - Касание мимо слов (поля, пробелы между строками) идёт дальше по обработчику:
+ *   в одноязычном виде оно, как раньше, раскрывает второй язык. Поэтому попадание
+ *   проверяется строго, по прямоугольникам самого слова (`pointOnRange`), а не
+ *   «ближайшее слово», как в режиме перевода.
+ * - Перевод: подпись подстрочника, если слово подписано (её дала книга); иначе
+ *   выбранный движок перевода. ИИ получает и предложение — перевод нужен в этом месте,
+ *   а не словарный; кэш поэтому различает предложения. Ответ подписан как машинный.
+ * - Озвучка — голоса устройства (Web Speech API): бесплатно и без сети. Для английского
+ *   они хорошие; для арабского зависят от телефона.
+ * - «В мои слова» — обычная пометка с тегом «мои слова» и предложением в `ctx`: она
+ *   сразу видна в «Вырезках», нового хранилища нет (BACKLOG, «Словарь слов с контекстом»).
+ * - Подписанное слово подстрочника (span.gl) открывает ту же карточку: в строке длинная
+ *   глосса срезается многоточием, а здесь видна целиком.
+ */
+const wordCard = { open: false, member: null, start: 0, end: 0, lang: '', word: '', sentence: '', translation: '' };
+let glPop = null;   // прежнее имя: открыта ли карточка (его проверяют и другие места)
+
+function wordTapOn(lang) {
+  const mode = settings.wordTap || 'auto';
+  if (mode === 'off' || !lang || lang === 'ru') return false;
+  return mode === 'all' || lang !== 'ar';
+}
+
+// текстовые смещения внутри члена пары → Range (та же система координат, что у пометок)
+function rangeAtOffsets(root, start, end) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const r = document.createRange();
+  let pos = 0, started = false, n;
+  while ((n = walker.nextNode())) {
+    const len = n.nodeValue.length;
+    if (!started && start <= pos + len) { r.setStart(n, start - pos); started = true; }
+    if (started && end <= pos + len) { r.setEnd(n, end - pos); return r; }
+    pos += len;
+  }
+  return null;
+}
+
+function pointOnRange(r, x, y) {
+  for (const q of r.getClientRects()) {
+    if (x >= q.left - 3 && x <= q.right + 3 && y >= q.top - 3 && y <= q.bottom + 3) return true;
+  }
+  return false;
+}
+
+function sentenceAround(text, pos, lang) {
+  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+    for (const s of new Intl.Segmenter(lang || undefined, { granularity: 'sentence' }).segment(text)) {
+      if (pos >= s.index && pos < s.index + s.segment.length) return s.segment.trim();
+    }
+  }
+  return text.trim();
+}
+
+function wordTapCard(e) {
+  if (!window.getSelection().isCollapsed) return false;
+  const member = e.target.closest('.member');
+  if (!member || !stream.contains(member)) return false;
+  if (!wordTapOn(member.getAttribute('lang'))) return false;
+  if (e.target.closest('a, button, figure, .callout, .slides')) return false;
+  const off = caretOffset(member, e.clientX, e.clientY);
+  if (off === null) return false;
+  const w = wordAt(member.textContent, off);
+  if (!w) return false;
+  const r = rangeAtOffsets(member, w.start, w.end);
+  if (!r || !pointOnRange(r, e.clientX, e.clientY)) return false;
+  openWordCard(member, w.start, w.end, null, r.getBoundingClientRect());
+  return true;
+}
 
 function openGlossPop(span) {
+  const member = span.closest('.member');
+  const r = document.createRange();
+  r.selectNodeContents(span);
+  const off = member && selectionOffsets(member, r);
+  if (!off) return;
+  openWordCard(member, off.start, off.end, span.dataset.g, span.getBoundingClientRect());
+}
+
+function openWordCard(member, start, end, gloss, rect) {
+  if (!$('#gl-pop-mt')) return;   // старая разметка из кеша: карточки нового вида в ней нет
+  const text = member.textContent;
+  const lang = member.getAttribute('lang') || displayLangs()[0];
+  Object.assign(wordCard, {
+    open: true, member, start, end, lang,
+    word: text.slice(start, end).replace(/[^\p{L}\p{M}\p{N}'’-]+$/u, ''),
+    sentence: sentenceAround(text, start, lang),
+    translation: gloss || '',
+  });
+  glPop = wordCard;
+  $('#gl-pop-word').textContent = wordCard.word;
+  $('#gl-pop-word').setAttribute('lang', lang);
+  $('#gl-pop-gloss').textContent = gloss || '';
+  $('#gl-pop-gloss').hidden = !gloss;
+  $('#gl-pop-mt').hidden = !!gloss;
+  if (!gloss) translateWord();
+  $('#gl-pop-slow').setAttribute('aria-pressed', String(!!settings.ttsSlow));
+  const save = $('#gl-pop-save');
+  save.disabled = false;
+  save.textContent = 'В мои слова';
+  // одноязычный режим: раньше любое касание абзаца раскрывало перевод, теперь
+  // касание слова открывает карточку — перевод абзаца остаётся в одно нажатие отсюда
+  const peek = $('#gl-pop-peek'), pairEl = member.closest('.pair');
+  if (peek) {
+    peek.hidden = !(settings.visibility !== 'both' && pairEl && pairEl.querySelectorAll('.member').length > 1);
+    peek.textContent = pairEl && pairEl.classList.contains('peek') ? 'Скрыть перевод' : 'Перевод абзаца';
+  }
+
   const pop = $('#gl-pop');
-  glPop = { n: span.dataset.n };
-  $('#gl-pop-word').textContent = span.textContent;
-  $('#gl-pop-gloss').textContent = span.dataset.g;
   pop.hidden = false;
   // измерять можно только показанным: у скрытого нет ни ширины, ни высоты
-  const r = span.getBoundingClientRect();
   const w = pop.offsetWidth, h = pop.offsetHeight;
-  const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2));
-  const below = r.bottom + 8 + h < window.innerHeight;
+  const left = Math.max(8, Math.min(window.innerWidth - w - 8, rect.left + rect.width / 2 - w / 2));
+  const below = rect.bottom + 8 + h < window.innerHeight;
   pop.style.left = (left + window.scrollX) + 'px';
-  pop.style.top = ((below ? r.bottom + 8 : Math.max(8, r.top - h - 8)) + window.scrollY) + 'px';
+  pop.style.top = ((below ? rect.bottom + 8 : Math.max(8, rect.top - h - 8)) + window.scrollY) + 'px';
+
+  if (!settings.wordTapHint && settings.visibility !== 'both') {
+    settings.wordTapHint = true;
+    saveSettings();
+    toast('Перевод абзаца — кнопкой в карточке или касанием мимо слов');
+  }
+}
+
+function showWordMt(text, note) {
+  const box = $('#gl-pop-mt');
+  box.textContent = '';
+  const t = document.createElement('span');
+  t.textContent = text;
+  box.appendChild(t);
+  if (note) {
+    const s = document.createElement('small');
+    s.textContent = note;
+    box.appendChild(s);
+  }
+}
+
+async function translateWord() {
+  const c = { ...wordCard };
+  const to = 'ru';
+  if (c.lang === to) { $('#gl-pop-mt').hidden = true; return; }
+  const cur = MT_PROVIDERS[settings.mtProvider];
+  const ai = settings.mtProvider !== 'mymemory' && cur && cur.available();
+  showWordMt('Перевожу…');
+  try {
+    const r = ai
+      ? await mtTranslate(c.word, c.lang, to, settings.mtProvider, {
+        model: settings.mtModel,
+        extra: `Это слово из предложения: «${c.sentence}». Переведи слово именно в этом месте, `
+          + 'одним–тремя словами; если словарная форма другая — добавь её в скобках. Без пояснений.',
+        promptId: 'w' + hashId(c.sentence).toString(36),
+      })
+      : await mtTranslate(c.word, c.lang, to, 'mymemory');
+    if (wordCard.member !== c.member || wordCard.start !== c.start) return;   // карточку уже сменили
+    wordCard.translation = r.text;
+    showWordMt(r.text, `машинный перевод · ${r.provider.label}`);
+  } catch (err) {
+    if (wordCard.member === c.member && wordCard.start === c.start) showWordMt(err.message);
+  }
 }
 
 function closeGlossPop() {
   const pop = $('#gl-pop');
   if (pop) pop.hidden = true;
+  wordCard.open = false;
   glPop = null;
 }
 
+/* Озвучка. Голос — по языку текста; нет голоса для языка — браузер возьмёт какой
+   есть, поэтому один раз честно говорим об этом. */
+const TTS_LANG = { en: 'en-US', ru: 'ru-RU', ar: 'ar-SA', fr: 'fr-FR', de: 'de-DE', tr: 'tr-TR', fa: 'fa-IR' };
+let ttsWarned = {};
+
+function ttsStop() {
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+}
+
+function speakText(text, lang) {
+  if (!('speechSynthesis' in window)) { toast('Озвучка в этом браузере не поддерживается'); return; }
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = TTS_LANG[lang] || lang;
+  u.rate = settings.ttsSlow ? 0.65 : 0.95;
+  const voices = speechSynthesis.getVoices();
+  const voice = voices.find(v => v.lang === u.lang)
+    || voices.find(v => v.lang && v.lang.toLowerCase().startsWith(lang));
+  if (voice) u.voice = voice;
+  else if (voices.length && !ttsWarned[lang]) {
+    ttsWarned[lang] = true;
+    toast(`На этом устройстве нет голоса: ${langName(lang).toLowerCase()}`);
+  }
+  speechSynthesis.speak(u);
+}
+
+bindClick('#gl-pop-say', () => wordCard.open && speakText(wordCard.word, wordCard.lang));
+bindClick('#gl-pop-sent', () => wordCard.open && speakText(wordCard.sentence, wordCard.lang));
+bindClick('#gl-pop-para', () => wordCard.open && speakText(wordCard.member.textContent.trim(), wordCard.lang));
+bindClick('#gl-pop-peek', () => {
+  const pairEl = wordCard.open && wordCard.member.closest('.pair');
+  if (!pairEl) return;
+  pairEl.classList.toggle('peek');
+  closeGlossPop();
+});
+bindClick('#gl-pop-slow', () => {
+  settings.ttsSlow = !settings.ttsSlow;
+  saveSettings();
+  $('#gl-pop-slow').setAttribute('aria-pressed', String(settings.ttsSlow));
+});
+bindClick('#gl-pop-save', () => {
+  const c = wordCard;
+  const pairEl = c.member && c.member.closest('.pair');
+  if (!c.open || !pairEl || !book) return;
+  markList().push({
+    id: newMarkId(),
+    chapter: chapterOf(pairEl),
+    sector: pairEl.dataset.id,
+    lang: c.lang,
+    start: c.start,
+    end: c.end,
+    color: 'blue',
+    note: c.translation,
+    tags: ['мои слова'],
+    text: c.word,
+    ctx: c.sentence,   // предложение, откуда слово: для будущего повторения
+    page: pairEl.dataset.page ? Number(pairEl.dataset.page) : currentPage(),
+    ts: Date.now(),
+    edited: 0,
+  });
+  saveSettings();
+  repaintMarks();
+  buildMarkPanel();
+  const btn = $('#gl-pop-save');
+  btn.disabled = true;
+  btn.textContent = 'Сохранено';
+  toast('Слово сохранено: «Вырезки», тег «мои слова»');
+});
 bindClick('#gl-pop-close', closeGlossPop);
 document.addEventListener('click', e => {
-  if (glPop && !e.target.closest('#gl-pop') && !e.target.closest('span.gl')) closeGlossPop();
+  if (glPop && !e.target.closest('#gl-pop') && !e.target.closest('span.gl')
+    && !(e.target.closest('.member') && stream.contains(e.target))) closeGlossPop();
 });
 
 /* ===== ГЛОССАРИЙ (SPEC 3.4f) ==============================================
@@ -4281,6 +4512,7 @@ function syncSettingControls() {
   $('#set-order').value = settings.swap ? '1' : '0';
   $('#set-align').value = settings.align;
   $('#set-goal').value = String(goalMin());
+  if ($('#set-wordtap')) $('#set-wordtap').value = settings.wordTap || 'auto';
   $('#set-debug').checked = settings.debug;
 }
 
@@ -4682,6 +4914,13 @@ $('#set-goal').addEventListener('change', e => {
   settings.dailyGoal = Number(e.target.value) || 0;
   saveSettings();
   goalChanged();
+});
+
+// с проверкой узла: при старой разметке из кеша его нет (см. bindSelAction)
+if ($('#set-wordtap')) $('#set-wordtap').addEventListener('change', e => {
+  settings.wordTap = e.target.value;
+  saveSettings();
+  if (settings.wordTap === 'off') closeGlossPop();
 });
 
 $('#set-export').addEventListener('click', exportSettings);
@@ -7232,6 +7471,8 @@ async function renderBookInfo(entry) {
 function leaveReading() {
   // «Цель на день»: ушли из чтения — счёт встаёт; первым делом, пока streamOf цел и хвост засчитается
   goalSync();
+  closeGlossPop();
+  ttsStop();   // озвучка абзаца не должна читать дальше на полке
   singlePage = false;
   rzCache = null;     // разбор перечитаем при следующем открытии: его могли поправить
   articleShown = null;

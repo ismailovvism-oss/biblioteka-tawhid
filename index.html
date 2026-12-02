@@ -85,6 +85,7 @@
   <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 7.5L12 13l8.5-5.5"/></symbol>
   <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5l12 7.5-12 7.5z"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18.2 6.3a7.8 7.8 0 0 1 0 11.4"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1"/></symbol>
   <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3.5 5h17l-6.5 8v5.5l-4 1.5v-7z"/></symbol>
   <symbol id="i-wip" viewBox="0 0 24 24"><path d="M7 3h10M7 21h10M8 3v3.5c0 2 4 3.5 4 5.5s-4 3.5-4 5.5V21M16 3v3.5c0 2-4 3.5-4 5.5s4 3.5 4 5.5V21"/></symbol>
@@ -130,12 +131,23 @@
   </div>
 </div>
 
+<!-- карточка слова по касанию (app.js, блок «СЛОВО ПО КАСАНИЮ»): и для подписанного слова
+     подстрочника, и для любого слова изучаемого языка -->
 <div id="gl-pop" hidden>
   <div class="gl-pop-head">
     <b id="gl-pop-word"></b>
-    <span id="gl-pop-gloss"></span>
+    <button type="button" id="gl-pop-say" class="gl-pop-icon" title="Озвучить слово" aria-label="Озвучить слово"><svg class="ico" aria-hidden="true"><use href="#i-volume"/></svg></button>
+  </div>
+  <div id="gl-pop-gloss"></div>
+  <div id="gl-pop-mt" hidden></div>
+  <div class="gl-pop-actions">
+    <button type="button" id="gl-pop-sent" title="Озвучить предложение"><svg class="ico" aria-hidden="true"><use href="#i-volume"/></svg> Предложение</button>
+    <button type="button" id="gl-pop-para" title="Озвучить абзац"><svg class="ico" aria-hidden="true"><use href="#i-volume"/></svg> Абзац</button>
+    <button type="button" id="gl-pop-slow" aria-pressed="false" title="Читать медленнее">Медленнее</button>
   </div>
   <div class="gl-pop-actions">
+    <button type="button" id="gl-pop-peek" hidden>Перевод абзаца</button>
+    <button type="button" id="gl-pop-save">В мои слова</button>
     <button type="button" id="gl-pop-close">Закрыть</button>
   </div>
 </div>
@@ -276,6 +288,14 @@
         <option value="15">15 минут</option>
         <option value="20">20 минут</option>
         <option value="30">30 минут</option>
+      </select>
+    </label>
+    <!-- касание слова изучаемого языка (app.js, блок «СЛОВО ПО КАСАНИЮ») -->
+    <label>Слово по касанию
+      <select id="set-wordtap">
+        <option value="auto">в иностранных книгах, кроме арабского</option>
+        <option value="all">и в арабском</option>
+        <option value="off">выключено</option>
       </select>
     </label>
     <div id="set-fonts"></div>
