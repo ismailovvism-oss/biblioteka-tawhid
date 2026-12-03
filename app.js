@@ -3518,8 +3518,22 @@ function dictShard(lang, key) {
   return dictShards.get(id);
 }
 
-// формы, которых нет в словаре отдельной статьёй: offices → office, gnawing → gnaw
-function guessLemmas(w) {
+/* Формы, которых нет в словаре отдельной статьёй: offices → office, gnawing → gnaw,
+   dreadfully → dreadful. И британское написание: у Викисловаря русские переводы стоят при
+   американском (colour → color, grey → gray, realise → realize, centre → center). */
+function britishToUs(w) {
+  const out = [];
+  const add = v => { if (v !== w) out.push(v); };
+  add(w.replace(/our/, 'or'));
+  add(w.replace(/is(e|es|ed|ing|ation|ations)$/, 'iz$1'));
+  add(w.replace(/ys(e|es|ed|ing)$/, 'yz$1'));
+  add(w.replace(/tre(s?)$/, 'ter$1'));
+  add(w.replace(/ll(ed|ing|er|ers)$/, 'l$1'));
+  add(w.replace(/^grey/, 'gray'));
+  add(w.replace(/ogue(s?)$/, 'og$1'));
+  return out;
+}
+function suffixLemmas(w) {
   const out = [];
   const cut = (n, add = '') => out.push(w.slice(0, -n) + add);
   if (w.endsWith("'s")) cut(2);
@@ -3531,34 +3545,62 @@ function guessLemmas(w) {
   if (w.endsWith('ing')) { cut(3); cut(3, 'e'); if (/(.)\1ing$/.test(w)) cut(4); }
   if (w.endsWith('er')) { cut(2); cut(1); }
   if (w.endsWith('est')) { cut(3); cut(2); }
+  if (w.endsWith('ily')) cut(3, 'y');
   if (w.endsWith('ly')) cut(2);
-  return out.filter(x => x.length > 1);
+  return out;
+}
+function guessLemmas(w) {
+  const us = britishToUs(w);
+  const all = [...us, ...suffixLemmas(w), ...us.flatMap(suffixLemmas)];
+  return [...new Set(all)].filter(x => x.length > 1 && x !== w);
+}
+
+/* Сокращения: в Викисловаре у них нет русских переводов, а читателю нужно одно — как
+   они раскрываются. «Cade's» сюда не попадает: притяжательное 's снимает guessLemmas. */
+const CONTRACTIONS = {
+  "won't": 'will not', "can't": 'cannot', "shan't": 'shall not', "ain't": 'am not / is not / are not',
+  "let's": 'let us — давай(те)', "i'm": 'I am', "y'all": 'you all',
+};
+const S_IS = new Set(['it', 'he', 'she', 'that', 'what', 'there', 'here', 'who', 'where', 'how', 'when', 'why', 'everyone', 'nobody', 'somebody', 'someone', 'everything', 'nothing', 'something']);
+function contraction(w) {
+  if (CONTRACTIONS[w]) return `${w} = ${CONTRACTIONS[w]}`;
+  let m;
+  if ((m = w.match(/^(.+)n't$/))) return `${w} = ${m[1]} not («не»)`;
+  if ((m = w.match(/^(.+)'ll$/))) return `${w} = ${m[1]} will (будущее время)`;
+  if ((m = w.match(/^(.+)'re$/))) return `${w} = ${m[1]} are`;
+  if ((m = w.match(/^(.+)'ve$/))) return `${w} = ${m[1]} have`;
+  if ((m = w.match(/^(.+)'d$/))) return `${w} = ${m[1]} would / ${m[1]} had`;
+  if ((m = w.match(/^(.+)'s$/)) && S_IS.has(m[1])) return `${w} = ${m[1]} is / ${m[1]} has`;
+  return '';
 }
 
 async function dictLookup(lang, word) {
   if (!DICT_DIRS[lang]) return null;
   const w = String(word || '').toLowerCase().replace(/’/g, "'").replace(/^[^a-z]+|[^a-z]+$/g, '');
   if (!w) return null;
+  if (lang === 'en') {
+    const note = contraction(w);
+    if (note) return { note, s: [] };
+  }
   const get = async h => {
     const s = await dictShard(lang, dictShardKey(h));
     return (s && s.w && s.w[h]) || null;
   };
-  let head = w, e = await get(w);
-  if (!e) {
-    for (const cand of guessLemmas(w)) {
-      e = await get(cand);
-      if (e) { head = cand; break; }
+  for (const head of [w, ...guessLemmas(w)]) {
+    const e = await get(head);
+    if (!e) continue;
+    const from = head !== w ? w : '';
+    // форма слова: took → take (сборка сводит цепочки, так что лемма — статья со значениями)
+    if (e.l && e.l !== head) {
+      const le = await get(e.l);
+      if (!e.s && le && le.s) return { head: e.l, from: w, s: le.s };
+      // своё значение и ещё форма: left — «левый» и прошедшее от leave «уйти»
+      if (e.s) return { head, from, s: e.s, lemma: e.l, ls: le && le.s };
+      continue;
     }
+    if (e.s) return { head, from, s: e.s };
   }
-  if (!e) return null;
-  // форма слова: took → take. Своих значений нет — показываем статью леммы
-  if (e.l && e.l !== head) {
-    const le = await get(e.l);
-    if (!e.s && le && le.s) return { head: e.l, from: w, s: le.s };
-    if (e.s) return { head, s: e.s, lemma: e.l };
-    return null;
-  }
-  return e.s ? { head, s: e.s, from: head !== w ? w : '' } : null;
+  return null;
 }
 
 function dictFirst(d) {
@@ -3570,11 +3612,17 @@ function renderDict(d) {
   const box = $('#gl-pop-dict');
   if (!box) return;
   box.textContent = '';
-  if (!d || !d.s || !d.s.length) { box.hidden = true; return; }
-  if (d.from || d.lemma) {
+  if (!d || ((!d.s || !d.s.length) && !d.note)) { box.hidden = true; return; }
+  if (d.note) {
+    const n = document.createElement('div');
+    n.className = 'gl-dict-line';
+    n.textContent = d.note;
+    box.appendChild(n);
+  }
+  if (d.from) {
     const h = document.createElement('div');
     h.className = 'gl-dict-head';
-    h.textContent = d.lemma ? `${d.head} · ещё и форма слова ${d.lemma}` : `${d.from} → ${d.head}`;
+    h.textContent = `${d.from} → ${d.head}`;
     h.setAttribute('lang', 'en');
     box.appendChild(h);
   }
@@ -3598,8 +3646,17 @@ function renderDict(d) {
     line.appendChild(document.createTextNode(sets.slice(0, 4).join('; ')));
     box.appendChild(line);
   }
+  if (d.lemma && d.ls && d.ls.length) {
+    const line = document.createElement('div');
+    line.className = 'gl-dict-line';
+    const i = document.createElement('i');
+    i.textContent = `форма слова ${d.lemma}: `;
+    line.appendChild(i);
+    line.appendChild(document.createTextNode(d.ls.slice(0, 2).map(g => g.r.join(', ')).join('; ')));
+    box.appendChild(line);
+  }
   const s = document.createElement('small');
-  s.textContent = 'словарь · Викисловарь';
+  s.textContent = d.s && d.s.length ? 'словарь · Викисловарь' : 'сокращение';
   box.appendChild(s);
   box.hidden = false;
 }
