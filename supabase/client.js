@@ -260,5 +260,7 @@ window.SB = (function () {
     sendMagicLink, signInWith, consumeAuthCallback, signOut,
     rest, rpc, signedUrl, anonRpc,
     functionUrl, functionHeaders,
+    // токен вошедшего — для своих служб вне Supabase (перевод слова на своём сервере)
+    accessToken,
   };
 })();

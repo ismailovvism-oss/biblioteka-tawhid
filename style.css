@@ -715,6 +715,22 @@ body[data-gloss][data-gloss-ok] .pair.gl-unverified {
 #gl-pop-gloss, #gl-pop-mt { margin-top: 0.2rem; color: var(--fg); }
 #gl-pop-mt small { display: block; margin-top: 0.15rem; color: var(--muted); font-size: 0.75rem; }
 #gl-pop-mt.gl-pop-err > span { color: var(--muted); font-size: 0.85rem; }
+#gl-pop-mt .gl-pop-extra { margin-top: 0.15rem; font-size: 0.85rem; }
+/* словарь в карточке: значения по частям речи, под переводом «в этом месте» */
+#gl-pop-dict { margin-top: 0.4rem; padding-top: 0.35rem; border-top: 1px dashed var(--border); font-size: 0.9rem; line-height: 1.35; }
+#gl-pop-mt[hidden] + #gl-pop-dict, #gl-pop-gloss[hidden] + #gl-pop-mt[hidden] + #gl-pop-dict { border-top: 0; padding-top: 0; margin-top: 0.2rem; }
+#gl-pop-dict .gl-dict-head { color: var(--muted); font-size: 0.8rem; margin-bottom: 0.1rem; }
+#gl-pop-dict .gl-dict-line + .gl-dict-line { margin-top: 0.15rem; }
+#gl-pop-dict i { color: var(--muted); font-style: italic; }
+#gl-pop-dict small { display: block; margin-top: 0.2rem; color: var(--muted); font-size: 0.75rem; }
+/* «Доступ к ИИ-переводу» */
+#aid-body h3 { font-size: 0.95rem; margin: 1rem 0 0.3rem; }
+.aid-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.7rem; padding: 0.35rem 0; border-bottom: 1px solid var(--border); }
+.aid-row .aid-mail { flex: 1 1 12rem; overflow-wrap: anywhere; }
+.aid-row .aid-kind { color: var(--muted); font-size: 0.85rem; }
+.aid-row.aid-old .aid-kind { text-decoration: line-through; }
+.aid-form { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
+.aid-form input[type="email"] { flex: 1 1 12rem; }
 #gl-pop-mt button {
   display: block; margin-top: 0.4rem; padding: 0.25rem 0.6rem;
   border: 1px solid var(--border); border-radius: 6px;

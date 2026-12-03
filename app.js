@@ -3288,6 +3288,13 @@ function openWordCard(member, start, end, gloss, rect) {
   $('#gl-pop-gloss').textContent = gloss || '';
   $('#gl-pop-gloss').hidden = !gloss;
   $('#gl-pop-mt').hidden = !!gloss;
+  // словарь — всем и сразу; «в этом месте» решает translateWord, глядя на его ответ
+  const me = { member, start };
+  if ($('#gl-pop-dict')) $('#gl-pop-dict').hidden = true;
+  wordCard.dictP = dictLookup(lang, wordCard.word).then(d => {
+    if (wordCard.member === me.member && wordCard.start === me.start) renderDict(d);
+    return d;
+  }, () => null);
   if (!gloss) translateWord();
   $('#gl-pop-slow').setAttribute('aria-pressed', String(!!settings.ttsSlow));
   const save = $('#gl-pop-save');
@@ -3349,6 +3356,33 @@ async function translateWord() {
   const to = 'ru';
   if (c.lang === to) { $('#gl-pop-mt').hidden = true; return; }
   const stale = () => wordCard.member !== c.member || wordCard.start !== c.start;   // карточку уже сменили
+  showWordMt('Перевожу…');
+  /* 1. Свой сервер: ИИ видит предложение — тем, кому хозяин открыл (семья, тест, подписка).
+        Не пустил (403) — запоминаем до конца сессии; потолок на сегодня (429) или сбой —
+        молча идём дальше, к словарю и бесплатному переводчику. */
+  const st = await aiWordStatus();
+  if (stale()) return;
+  if (st.ai) {
+    try {
+      const r = await aiWordAsk(c);
+      if (stale()) return;
+      wordCard.translation = r.t;
+      showWordAi(r);
+      return;
+    } catch (err) {
+      if (stale()) return;
+      if (err.status === 403 && aiWord.st) aiWord.st = { ...aiWord.st, ai: false };
+    }
+  }
+  /* 2. Словарь знает слово — его значений и довольно: MyMemory на отдельных словах путает
+        (untidy → «грязный», the → «когда:»), и его догадка рядом со словарём только сбивает. */
+  const d = await c.dictP;
+  if (stale()) return;
+  if (d) {
+    $('#gl-pop-mt').hidden = true;
+    if (!wordCard.translation) wordCard.translation = dictFirst(d);
+    return;
+  }
   const viaAi = id => mtTranslate(c.word, c.lang, to, id, {
     model: settings.mtModel,
     extra: `Это слово из предложения: «${c.sentence}». Переведи слово именно в этом месте, `
@@ -3368,7 +3402,6 @@ async function translateWord() {
     : [mm, { mm: true, run: () => pause(1200).then(viaMm) }, ...aiIds.map(id => ({ run: () => viaAi(id) }))];
   // MyMemory на редкое слово возвращает его же («pall» → «pall») — это не перевод
   const bare = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-  showWordMt('Перевожу…');
   let last = null, echo = false;
   for (const t of tries) {
     if (t.mm && echo) continue;   // повтор отдал бы то же самое из кеша
@@ -3388,6 +3421,187 @@ async function translateWord() {
   showWordMt(isNetErr(last)
     ? 'Переводчик не ответил: нет связи с сервисом. Если включён VPN — попробуйте без него.'
     : 'Не удалось перевести: ' + (last && last.message || 'неизвестная ошибка'), '', true);
+}
+
+/* ── ИИ-перевод слова через свой сервер (служба perevod, 04.12.2026) ─────────────────────
+   Ключ модели живёт только на сервере; читалка шлёт слово, предложение и пропуск вошедшего
+   (токен Supabase). Кого пускать, решает хозяин на странице «Доступ к ИИ-переводу».
+   Код службы и порядок выкладки — ~/projects/work/server/perevod. */
+const WORD_API = 'https://perevod.159-195-81-115.sslip.io';
+let aiWord = { uid: null, at: 0, st: null };
+
+async function wordApi(path, body, ms) {
+  const token = window.SB && typeof SB.accessToken === 'function' ? await SB.accessToken() : null;
+  if (!token) { const e = new Error('Войдите в читалку'); e.status = 401; throw e; }
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms || 15000);
+  let res;
+  try {
+    res = await fetch(WORD_API + path, {
+      method: body ? 'POST' : 'GET',
+      headers: body ? { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }
+        : { Authorization: 'Bearer ' + token },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: ctl.signal,
+    });
+  } finally { clearTimeout(timer); }
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (!res.ok) {
+    const e = new Error((data && data.error) || `Сервер ответил ${res.status}`);
+    e.status = res.status;
+    throw e;
+  }
+  return data;
+}
+
+// что сервер думает о вошедшем: открыт ли ИИ, хозяин ли — на полчаса и до смены аккаунта
+async function aiWordStatus(force) {
+  const none = { ai: false, admin: false };
+  if (!backendReady() || !(await SB.isSignedIn())) return none;
+  const user = await SB.currentUser();
+  const uid = user && user.id;
+  if (!force && aiWord.st && aiWord.uid === uid && Date.now() - aiWord.at < 30 * 60e3) return aiWord.st;
+  try {
+    const st = await wordApi('/me', null, 8000);
+    aiWord = { uid, at: Date.now(), st };
+    return st;
+  } catch {
+    // сервер молчит — не держим это полчаса: попробуем на следующем слове
+    return none;
+  }
+}
+
+const aiWordAsk = c => wordApi('/slovo', { word: c.word, sentence: c.sentence, lang: c.lang }, 20000);
+
+function showWordAi(r) {
+  const box = $('#gl-pop-mt');
+  box.textContent = '';
+  box.classList.remove('gl-pop-err');
+  const t = document.createElement('span');
+  t.textContent = r.t;
+  box.appendChild(t);
+  for (const [label, val] of [['словарная форма', r.f], ['оборот', r.o]]) {
+    if (!val || val.toLowerCase() === wordCard.word.toLowerCase()) continue;
+    const line = document.createElement('div');
+    line.className = 'gl-pop-extra';
+    line.textContent = `${label}: ${val}`;
+    box.appendChild(line);
+  }
+  const s = document.createElement('small');
+  s.textContent = 'ИИ · с учётом предложения';
+  box.appendChild(s);
+  box.hidden = false;
+}
+
+/* ── Словарь из Викисловаря (slovar/en-ru, CC BY-SA 4.0; сборка — tools/slovar-build.py) ──
+   Разложен по файлам по первым двум буквам слова, файл грузится при первом касании и
+   остаётся в кеше воркера. Значения не знают предложения — показываются списком, как в
+   бумажном словаре; выбор за читателем. Подстрочнику словарь не годится (там одна подпись
+   и она обязана подходить к месту), карточке — годится. */
+const DICT_DIRS = { en: 'slovar/en-ru/' };
+const dictShards = new Map();
+
+function dictShardKey(h) {
+  const a = h[0] || '', b = h[1] || '';
+  if (!/[a-z]/.test(a)) return '_';
+  return a + (/[a-z]/.test(b) ? b : '_');
+}
+
+function dictShard(lang, key) {
+  const id = lang + ':' + key;
+  if (!dictShards.has(id)) {
+    dictShards.set(id, fetch(DICT_DIRS[lang] + key + '.json')
+      .then(r => (r.ok ? r.json() : null))
+      .catch(() => { dictShards.delete(id); return null; }));   // нет сети — спросим в другой раз
+  }
+  return dictShards.get(id);
+}
+
+// формы, которых нет в словаре отдельной статьёй: offices → office, gnawing → gnaw
+function guessLemmas(w) {
+  const out = [];
+  const cut = (n, add = '') => out.push(w.slice(0, -n) + add);
+  if (w.endsWith("'s")) cut(2);
+  if (w.endsWith('ies')) cut(3, 'y');
+  if (w.endsWith('es')) cut(2);
+  if (w.endsWith('s') && !w.endsWith('ss')) cut(1);
+  if (w.endsWith('ied')) cut(3, 'y');
+  if (w.endsWith('ed')) { cut(2); cut(1); if (/(.)\1ed$/.test(w)) cut(3); }
+  if (w.endsWith('ing')) { cut(3); cut(3, 'e'); if (/(.)\1ing$/.test(w)) cut(4); }
+  if (w.endsWith('er')) { cut(2); cut(1); }
+  if (w.endsWith('est')) { cut(3); cut(2); }
+  if (w.endsWith('ly')) cut(2);
+  return out.filter(x => x.length > 1);
+}
+
+async function dictLookup(lang, word) {
+  if (!DICT_DIRS[lang]) return null;
+  const w = String(word || '').toLowerCase().replace(/’/g, "'").replace(/^[^a-z]+|[^a-z]+$/g, '');
+  if (!w) return null;
+  const get = async h => {
+    const s = await dictShard(lang, dictShardKey(h));
+    return (s && s.w && s.w[h]) || null;
+  };
+  let head = w, e = await get(w);
+  if (!e) {
+    for (const cand of guessLemmas(w)) {
+      e = await get(cand);
+      if (e) { head = cand; break; }
+    }
+  }
+  if (!e) return null;
+  // форма слова: took → take. Своих значений нет — показываем статью леммы
+  if (e.l && e.l !== head) {
+    const le = await get(e.l);
+    if (!e.s && le && le.s) return { head: e.l, from: w, s: le.s };
+    if (e.s) return { head, s: e.s, lemma: e.l };
+    return null;
+  }
+  return e.s ? { head, s: e.s, from: head !== w ? w : '' } : null;
+}
+
+function dictFirst(d) {
+  const g = d && d.s && d.s.find(x => x.r && x.r.length);
+  return g ? g.r[0] : '';
+}
+
+function renderDict(d) {
+  const box = $('#gl-pop-dict');
+  if (!box) return;
+  box.textContent = '';
+  if (!d || !d.s || !d.s.length) { box.hidden = true; return; }
+  if (d.from || d.lemma) {
+    const h = document.createElement('div');
+    h.className = 'gl-dict-head';
+    h.textContent = d.lemma ? `${d.head} · ещё и форма слова ${d.lemma}` : `${d.from} → ${d.head}`;
+    h.setAttribute('lang', 'en');
+    box.appendChild(h);
+  }
+  // значения по частям речи: «прил. неопрятный, неаккуратный; захламлённый»
+  const byPos = new Map();
+  for (const g of d.s) {
+    if (!g.r || !g.r.length) continue;
+    if (!byPos.has(g.p || '')) byPos.set(g.p || '', []);
+    byPos.get(g.p || '').push(g.r.join(', '));
+  }
+  let lines = 0;
+  for (const [p, sets] of byPos) {
+    if (lines++ >= 4) break;
+    const line = document.createElement('div');
+    line.className = 'gl-dict-line';
+    if (p) {
+      const i = document.createElement('i');
+      i.textContent = p + ' ';
+      line.appendChild(i);
+    }
+    line.appendChild(document.createTextNode(sets.slice(0, 4).join('; ')));
+    box.appendChild(line);
+  }
+  const s = document.createElement('small');
+  s.textContent = 'словарь · Викисловарь';
+  box.appendChild(s);
+  box.hidden = false;
 }
 
 function closeGlossPop() {
@@ -7838,6 +8052,17 @@ async function renderAccount() {
   out.hidden = !user;
   $('#acc-stats').hidden = true;
   $('#acc-inbox').hidden = true;
+  // ИИ-перевод слов: читателю — открыт ли он ему, хозяину — ещё и страница доступа
+  const aiBtn = $('#acc-ai'), aiState = $('#acc-ai-state');
+  if (aiBtn) aiBtn.hidden = true;
+  if (aiState) aiState.hidden = true;
+  if (user && aiBtn) aiWordStatus(true).then(st => {
+    aiBtn.hidden = !st.admin;
+    if (st.ai && !st.admin) {
+      aiState.textContent = 'Перевод слов через ИИ открыт' + (st.kind ? ` (${st.kind}${st.until ? ' до ' + st.until : ''})` : '') + '.';
+      aiState.hidden = false;
+    }
+  });
   if (user) statIsAdmin().then(да => { $('#acc-stats').hidden = !да; if (да) statCheckOwner(); });
   if (user) isNoteEditor().then(async да => {
     if (!да) return;
@@ -8286,6 +8511,113 @@ $('#acc-stats').addEventListener('click', () => {
   openOverlay($('#sitestats'));
   renderSiteStats();
 });
+
+/* ===== «Доступ к ИИ-переводу» — только хозяину (04.12.2026) =====
+   Хозяин: ИИ — семье, для других «пока не хочу, разве что по платной подписке или для
+   тестовой». Список живёт на своём сервере (perevod), там же и проверка, что просит хозяин:
+   страница только показывает и передаёт нажатия. */
+function aidRow(cls) {
+  const row = document.createElement('div');
+  row.className = 'aid-row ' + (cls || '');
+  return row;
+}
+function aidBtn(text, fn) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'link-btn';
+  b.textContent = text;
+  b.addEventListener('click', fn);
+  return b;
+}
+function aidText(text, cls) {
+  const s = document.createElement('span');
+  if (cls) s.className = cls;
+  s.textContent = text;
+  return s;
+}
+
+async function aidChange(body) {
+  try {
+    renderAid(await wordApi('/dostup', body));
+  } catch (err) {
+    toast(err.message || 'Не удалось');
+  }
+}
+
+function renderAid(d) {
+  const box = $('#aid-body');
+  box.textContent = '';
+  const h = t => { const e = document.createElement('h3'); e.textContent = t; box.appendChild(e); };
+
+  const td = d.days && d.days[0];
+  const today = new Date().toISOString().slice(0, 10);
+  const p = document.createElement('p');
+  p.className = 'about-line';
+  p.textContent = td && td.day === today
+    ? `Сегодня: ${td.calls} обращений к модели, ${td.hits} из запаса ответов, $${Number(td.cost || 0).toFixed(3)}.`
+    : 'Сегодня к модели ещё не обращались.';
+  box.appendChild(p);
+  const week = (d.days || []).slice(0, 7);
+  if (week.length > 1) {
+    const sum = week.reduce((a, x) => a + Number(x.cost || 0), 0);
+    const calls = week.reduce((a, x) => a + Number(x.calls || 0), 0);
+    const p2 = document.createElement('p');
+    p2.className = 'about-line acc-note';
+    p2.textContent = `За ${week.length} дн.: ${calls} обращений, $${sum.toFixed(3)}. Модель — ${d.model}; потолок — ${d.limits.user} слов в день на человека, ${d.limits.all} на всех.`;
+    box.appendChild(p2);
+  }
+
+  h('Открыт доступ');
+  if (!d.granted.length) box.appendChild(aidText('Пока никому, кроме вас.', 'about-line acc-note'));
+  for (const g of d.granted) {
+    const row = aidRow(g.until && g.until < today ? 'aid-old' : '');
+    row.appendChild(aidText(g.email, 'aid-mail'));
+    row.appendChild(aidText(g.kind + (g.until ? ' до ' + g.until : ''), 'aid-kind'));
+    row.appendChild(aidBtn('Снять', () => {
+      if (confirm(`Закрыть ИИ-перевод для ${g.email}?`)) aidChange({ email: g.email, remove: true });
+    }));
+    box.appendChild(row);
+  }
+
+  const granted = new Set(d.granted.map(g => g.email));
+  const admins = new Set(d.admins || []);
+  const seen = d.seen.filter(x => !granted.has(x.email) && !admins.has(x.email));
+  h('Входили, без доступа');
+  if (!seen.length) box.appendChild(aidText('Никого. Человек появится здесь, когда войдёт в читалку и коснётся слова.', 'about-line acc-note'));
+  for (const x of seen) {
+    const row = aidRow();
+    row.appendChild(aidText(x.email, 'aid-mail'));
+    row.appendChild(aidText(`${x.last.slice(0, 10)}${x.words ? ', слов: ' + x.words : ''}`, 'aid-kind'));
+    row.appendChild(aidBtn('Семья', () => aidChange({ email: x.email, kind: 'семья' })));
+    row.appendChild(aidBtn('Тест 30 дней', () => aidChange({ email: x.email, kind: 'тест', days: 30 })));
+    box.appendChild(row);
+  }
+}
+
+async function openAid() {
+  $('#account').hidden = true;
+  openOverlay($('#aidostup'));
+  $('#aid-body').textContent = 'Загружаю…';
+  try {
+    renderAid(await wordApi('/dostup'));
+  } catch (err) {
+    $('#aid-body').textContent = err.message || 'Сервер перевода не ответил.';
+  }
+}
+if ($('#acc-ai')) {
+  $('#acc-ai').addEventListener('click', openAid);
+  $('#aid-kind').addEventListener('change', e => {
+    $('#aid-until').hidden = e.target.value === 'семья';
+    $('#aid-until').required = e.target.value !== 'семья';
+  });
+  $('#aid-form').addEventListener('submit', e => {
+    e.preventDefault();
+    const kind = $('#aid-kind').value;
+    const body = { email: $('#aid-email').value.trim(), kind };
+    if (kind !== 'семья') body.until = $('#aid-until').value;
+    aidChange(body).then(() => { $('#aid-email').value = ''; });
+  });
+}
 $('#ss-period').addEventListener('click', e => {
   const c = e.target.closest('.chip');
   if (!c || Number(c.dataset.days) === statDays) return;

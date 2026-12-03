@@ -37,7 +37,7 @@
  * SHELL_CHECK_EVERY сверяем оболочку с сервером), но это страховка, а не порядок.
  */
 
-const VERSION = 'chitalka-v102';
+const VERSION = 'chitalka-v103';
 const SHELL_CACHE = VERSION.replace('chitalka-', 'chitalka-shell-');
 const CONTENT_CACHE = 'chitalka-content-v1';   // переживает смену версии оболочки
 const FONT_CACHE = 'chitalka-fonts-v1';
@@ -96,7 +96,9 @@ const isFont = url => /(^|\.)(googleapis|gstatic)\.com$/.test(url.hostname);
 const isBackend = url =>
   /(^|\.)supabase\.(co|in)$/.test(url.hostname) || /(^|\.)openrouter\.ai$/.test(url.hostname);
 const isContent = url => url.origin === SCOPE.origin &&
-  (url.pathname.startsWith(SCOPE.pathname + 'books/') || url.pathname.startsWith(SCOPE.pathname + 'books-private/'));
+  (url.pathname.startsWith(SCOPE.pathname + 'books/') || url.pathname.startsWith(SCOPE.pathname + 'books-private/')
+    // словарь карточки слова: файл по первым буквам, грузится при первом касании (slovar/README.md)
+    || url.pathname.startsWith(SCOPE.pathname + 'slovar/'));
 const isMedia = url => /\.(jpe?g|png|webp|gif|svg|avif|mp3|ogg|m4a|mp4|webm|pdf)$/i.test(url.pathname);
 const okStatus = res => res && res.status === 200 && (res.type === 'basic' || res.type === 'cors');
 const fresh = u => new Request(u, { cache: 'no-cache' });   // переспросить сервер (обычно 304)
