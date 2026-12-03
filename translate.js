@@ -145,7 +145,12 @@ async function mtViaMyMemory(text, from, to) {
   for (const chunk of chunks) {
     const url = 'https://api.mymemory.translated.net/get'
       + `?q=${encodeURIComponent(chunk)}&langpair=${encodeURIComponent(from + '|' + to)}`;
-    const res = await fetch(url);
+    /* Без срока зависший запрос оставлял «Перевожу…» навсегда. AbortSignal.timeout
+       нет в Safari 15 — поэтому контроллер и таймер руками. */
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 15000);
+    let res;
+    try { res = await fetch(url, { signal: ctl.signal }); } finally { clearTimeout(timer); }
     if (!res.ok) throw new Error(`MyMemory: HTTP ${res.status}`);
     const data = await res.json();
     // сервис отвечает 200 и на отказ — настоящий статус лежит в теле
@@ -161,11 +166,25 @@ async function mtViaMyMemory(text, from, to) {
 
 async function mtViaClaude(text, from, to, extra) {
   if (!(window.SB && SB.configured())) throw new Error('Бэкенд не настроен');
-  const res = await fetch(SB.functionUrl('translate'), {
-    method: 'POST',
-    headers: await SB.functionHeaders(),
-    body: JSON.stringify({ text, from, to, extra }),
-  });
+  let res;
+  try {
+    res = await fetch(SB.functionUrl('translate'), {
+      method: 'POST',
+      headers: await SB.functionHeaders(),
+      body: JSON.stringify({ text, from, to, extra }),
+    });
+  } catch (err) {
+    /* Неразвёрнутая функция отвечает 404 уже на предварительный запрос CORS, и браузер
+       не показывает ни статуса, ни тела — только «Failed to fetch». Проверка 404 ниже до
+       этого места не доходила, пункт «ИИ · общий» оставался «доступным», а карточка
+       слова на телефоне показывала голое «Failed to fetch» (02.12.2026). При живой сети
+       это и значит «функции нет» — гасим до перезагрузки. */
+    if (navigator.onLine !== false) {
+      mtClaudeDown = true;
+      throw new Error('Перевод через ИИ сейчас не работает: на сервере библиотеки нет функции перевода');
+    }
+    throw err;
+  }
   const body = await res.text();
   let data = null;
   try { data = body ? JSON.parse(body) : null; } catch { data = null; }

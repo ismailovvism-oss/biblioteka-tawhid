@@ -714,6 +714,12 @@ body[data-gloss][data-gloss-ok] .pair.gl-unverified {
 }
 #gl-pop-gloss, #gl-pop-mt { margin-top: 0.2rem; color: var(--fg); }
 #gl-pop-mt small { display: block; margin-top: 0.15rem; color: var(--muted); font-size: 0.75rem; }
+#gl-pop-mt.gl-pop-err > span { color: var(--muted); font-size: 0.85rem; }
+#gl-pop-mt button {
+  display: block; margin-top: 0.4rem; padding: 0.25rem 0.6rem;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: transparent; color: var(--accent); font: inherit; font-size: 0.85rem; cursor: pointer;
+}
 .gl-pop-actions { flex-wrap: wrap; }
 .gl-pop-actions .ico { width: 1em; height: 1em; vertical-align: -0.15em; }
 #gl-pop-slow[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }

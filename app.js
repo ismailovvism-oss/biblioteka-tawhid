@@ -3317,9 +3317,10 @@ function openWordCard(member, start, end, gloss, rect) {
   }
 }
 
-function showWordMt(text, note) {
+function showWordMt(text, note, retry) {
   const box = $('#gl-pop-mt');
   box.textContent = '';
+  box.classList.toggle('gl-pop-err', !!retry);
   const t = document.createElement('span');
   t.textContent = text;
   box.appendChild(t);
@@ -3328,30 +3329,65 @@ function showWordMt(text, note) {
     s.textContent = note;
     box.appendChild(s);
   }
+  if (retry) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Повторить';
+    b.addEventListener('click', () => translateWord());
+    box.appendChild(b);
+  }
 }
+
+/* Сбой сети браузер называет по-своему: Chrome — «Failed to fetch», Firefox —
+   «NetworkError…», Safari — «Load failed». Читателю это ничего не говорит. */
+const isNetErr = err => err instanceof TypeError
+  || /failed to fetch|networkerror|load failed|abort/i.test(String(err && err.message));
+const pause = ms => new Promise(r => setTimeout(r, ms));
 
 async function translateWord() {
   const c = { ...wordCard };
   const to = 'ru';
   if (c.lang === to) { $('#gl-pop-mt').hidden = true; return; }
-  const cur = MT_PROVIDERS[settings.mtProvider];
-  const ai = settings.mtProvider !== 'mymemory' && cur && cur.available();
+  const stale = () => wordCard.member !== c.member || wordCard.start !== c.start;   // карточку уже сменили
+  const viaAi = id => mtTranslate(c.word, c.lang, to, id, {
+    model: settings.mtModel,
+    extra: `Это слово из предложения: «${c.sentence}». Переведи слово именно в этом месте, `
+      + 'одним–тремя словами; если словарная форма другая — добавь её в скобках. Без пояснений.',
+    promptId: 'w' + hashId(c.sentence).toString(36),
+  });
+  const viaMm = () => mtTranslate(c.word, c.lang, to, 'mymemory');
+  /* Порядок попыток. На телефоне MyMemory однажды ответил голым «Failed to fetch»
+     (02.12.2026): связь мигнула или сервис не пустил адрес — так что одна неудача ещё
+     не повод сдаваться. Выбран ИИ — он первым, MyMemory запасным; выбран MyMemory —
+     повтор через паузу, потом ИИ, если он доступен. */
+  const sel = settings.mtProvider;
+  const aiIds = ['openrouter', 'claude'].filter(id => MT_PROVIDERS[id] && MT_PROVIDERS[id].available());
+  const mm = { mm: true, run: viaMm };
+  const tries = sel !== 'mymemory' && aiIds.includes(sel)
+    ? [{ run: () => viaAi(sel) }, mm]
+    : [mm, { mm: true, run: () => pause(1200).then(viaMm) }, ...aiIds.map(id => ({ run: () => viaAi(id) }))];
+  // MyMemory на редкое слово возвращает его же («pall» → «pall») — это не перевод
+  const bare = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
   showWordMt('Перевожу…');
-  try {
-    const r = ai
-      ? await mtTranslate(c.word, c.lang, to, settings.mtProvider, {
-        model: settings.mtModel,
-        extra: `Это слово из предложения: «${c.sentence}». Переведи слово именно в этом месте, `
-          + 'одним–тремя словами; если словарная форма другая — добавь её в скобках. Без пояснений.',
-        promptId: 'w' + hashId(c.sentence).toString(36),
-      })
-      : await mtTranslate(c.word, c.lang, to, 'mymemory');
-    if (wordCard.member !== c.member || wordCard.start !== c.start) return;   // карточку уже сменили
-    wordCard.translation = r.text;
-    showWordMt(r.text, `машинный перевод · ${r.provider.label}`);
-  } catch (err) {
-    if (wordCard.member === c.member && wordCard.start === c.start) showWordMt(err.message);
+  let last = null, echo = false;
+  for (const t of tries) {
+    if (t.mm && echo) continue;   // повтор отдал бы то же самое из кеша
+    try {
+      const r = await t.run();
+      if (stale()) return;
+      if (bare(r.text) === bare(c.word)) { echo = true; last = null; continue; }
+      wordCard.translation = r.text;
+      showWordMt(r.text, `машинный перевод · ${r.provider.label}`);
+      return;
+    } catch (err) {
+      last = err;
+      if (stale()) return;
+    }
   }
+  if (echo) { showWordMt('Бесплатный переводчик этого слова не знает.'); $('#gl-pop-mt').classList.add('gl-pop-err'); return; }
+  showWordMt(isNetErr(last)
+    ? 'Переводчик не ответил: нет связи с сервисом. Если включён VPN — попробуйте без него.'
+    : 'Не удалось перевести: ' + (last && last.message || 'неизвестная ошибка'), '', true);
 }
 
 function closeGlossPop() {
