@@ -82,6 +82,7 @@
   <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 20h18M6.5 20v-8M12 20V5M17.5 20v-5"/></symbol>
   <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 1 1 3.6 2.4c-.8.5-1.2 1-1.2 2M12 17h.01"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.8h.01"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="14" r="4"/><path d="M11 11l8-8M16 6l3 3M14 8l2 2"/></symbol>
   <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 7.5L12 13l8.5-5.5"/></symbol>
   <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></symbol>
@@ -139,19 +140,20 @@
     <b id="gl-pop-word"></b>
     <span id="gl-pop-ipa" hidden></span>
     <button type="button" id="gl-pop-say" class="gl-pop-icon" title="Озвучить слово" aria-label="Озвучить слово"><svg class="ico" aria-hidden="true"><use href="#i-volume"/></svg></button>
+    <button type="button" id="gl-pop-x" class="gl-pop-icon gl-pop-x" title="Закрыть" aria-label="Закрыть"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
   <div id="gl-pop-gloss"></div>
   <div id="gl-pop-mt" hidden></div>
+  <!-- предложение со словом и его перевод — сразу, без кнопки (хозяин 06.12.2026) -->
+  <div id="gl-pop-fraza" hidden>
+    <div class="gl-sent-src"><span id="gl-sent-text"></span> <button type="button" id="gl-pop-sent" class="gl-pop-icon" title="Озвучить предложение" aria-label="Озвучить предложение"><svg class="ico" aria-hidden="true"><use href="#i-volume"/></svg></button></div>
+    <div id="gl-sent-tr"></div>
+  </div>
   <div id="gl-pop-dict" hidden></div>
-  <div id="gl-pop-fraza" hidden></div>
   <div class="gl-pop-actions">
-    <button type="button" id="gl-pop-sent" title="Озвучить предложение"><svg class="ico" aria-hidden="true"><use href="#i-volume"/></svg> Предложение</button>
     <button type="button" id="gl-pop-para" title="Озвучить абзац"><svg class="ico" aria-hidden="true"><use href="#i-volume"/></svg> Абзац</button>
     <button type="button" id="gl-pop-slow" aria-pressed="false" title="Читать медленнее">Медленнее</button>
-  </div>
-  <div class="gl-pop-actions">
     <button type="button" id="gl-pop-peek" hidden>Перевод абзаца</button>
-    <button type="button" id="gl-pop-fraza-btn">Перевести предложение</button>
     <button type="button" id="gl-pop-save">В мои слова</button>
   </div>
 </div>
@@ -351,6 +353,7 @@
   <div class="sheet">
     <h2>Доступ к ИИ-переводу</h2>
     <p class="about-line acc-note">Кому карточка слова переводит через ИИ с учётом предложения. Остальные видят словарь и бесплатный переводчик. Человек появится в списке «Входили», когда войдёт в читалку и коснётся слова.</p>
+    <label class="aid-guest"><input type="checkbox" id="aid-asguest"> Показывать мне карточку слова как читателю без доступа — на этом устройстве (проверить, что видят другие)</label>
     <div id="aid-body"><p class="about-line">Загружаю…</p></div>
     <form id="aid-form" class="aid-form">
       <input id="aid-email" type="email" placeholder="Почта" autocomplete="off" required>

@@ -3240,6 +3240,20 @@ function pointOnRange(r, x, y) {
   return false;
 }
 
+// предложение со словом и где оно начинается в тексте абзаца (чтобы выделить слово)
+function sentenceSpan(text, pos, lang) {
+  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+    for (const s of new Intl.Segmenter(lang || undefined, { granularity: 'sentence' }).segment(text)) {
+      if (pos >= s.index && pos < s.index + s.segment.length) {
+        const lead = s.segment.length - s.segment.trimStart().length;
+        return { text: s.segment.trim(), start: s.index + lead };
+      }
+    }
+  }
+  const lead = text.length - text.trimStart().length;
+  return { text: text.trim(), start: lead };
+}
+
 function sentenceAround(text, pos, lang) {
   if (typeof Intl !== 'undefined' && Intl.Segmenter) {
     for (const s of new Intl.Segmenter(lang || undefined, { granularity: 'sentence' }).segment(text)) {
@@ -3278,18 +3292,21 @@ function openWordCard(member, start, end, gloss, rect) {
   if (!$('#gl-pop-mt')) return;   // старая разметка из кеша: карточки нового вида в ней нет
   const text = member.textContent;
   const lang = member.getAttribute('lang') || displayLangs()[0];
+  const sp = sentenceSpan(text, start, lang);
   Object.assign(wordCard, {
     open: true, member, start, end, lang,
     word: text.slice(start, end).replace(/[^\p{L}\p{M}\p{N}'’-]+$/u, ''),
-    sentence: sentenceAround(text, start, lang),
+    sentence: sp.text,
+    sentStart: sp.start,
     translation: gloss || '',
+    sentTr: '',
+    aiP: null,    // один запрос к своему серверу на карточку: и слово, и предложение
   });
   glPop = wordCard;
   wordCard.openedAt = Date.now();   // касание, открывшее карточку, не должно её же и закрыть
-  const ipa = $('#gl-pop-ipa'), fr = $('#gl-pop-fraza'), frBtn = $('#gl-pop-fraza-btn');
+  const ipa = $('#gl-pop-ipa');
   if (ipa) { ipa.hidden = true; ipa.textContent = ''; }
-  if (fr) { fr.hidden = true; fr.textContent = ''; fr.dataset.done = ''; }
-  if (frBtn) frBtn.textContent = 'Перевести предложение';
+  renderSentenceSrc();
   $('#gl-pop-word').textContent = wordCard.word;
   $('#gl-pop-word').setAttribute('lang', lang);
   $('#gl-pop-gloss').textContent = gloss || '';
@@ -3307,6 +3324,7 @@ function openWordCard(member, start, end, gloss, rect) {
     return d;
   }, () => null);
   if (!gloss) translateWord();
+  fillSentence();
   $('#gl-pop-slow').setAttribute('aria-pressed', String(!!settings.ttsSlow));
   const save = $('#gl-pop-save');
   save.disabled = false;
@@ -3376,7 +3394,7 @@ async function translateWord() {
   if (stale()) return;
   if (st.ai) {
     try {
-      const r = await aiWordAsk(c);
+      const r = await aiWordOnce();
       if (stale()) return;
       wordCard.translation = r.t;
       showWordAi(r);
@@ -3467,24 +3485,41 @@ async function wordApi(path, body, ms) {
   return data;
 }
 
+/* Хозяин проверяет, что видят читатели без доступа, не выходя из аккаунта (06.12.2026):
+   переключатель на странице «Доступ к ИИ-переводу», хранится только на этом устройстве. */
+const AS_GUEST_KEY = 'chitalka:aiAsGuest';
+function aiAsGuest() {
+  try { return localStorage.getItem(AS_GUEST_KEY) === '1'; } catch { return false; }
+}
+const guestView = st => (st && st.admin && aiAsGuest() ? { ...st, ai: false, asGuest: true } : st);
+
 // что сервер думает о вошедшем: открыт ли ИИ, хозяин ли — на полчаса и до смены аккаунта
 async function aiWordStatus(force) {
   const none = { ai: false, admin: false };
   if (!backendReady() || !(await SB.isSignedIn())) return none;
   const user = await SB.currentUser();
   const uid = user && user.id;
-  if (!force && aiWord.st && aiWord.uid === uid && Date.now() - aiWord.at < 30 * 60e3) return aiWord.st;
+  if (!force && aiWord.st && aiWord.uid === uid && Date.now() - aiWord.at < 30 * 60e3) return guestView(aiWord.st);
+  // слово и предложение спрашивают одновременно — второй ждёт ответа первого
+  if (!force && aiWord.pending && aiWord.uid === uid) return aiWord.pending.then(guestView, () => none);
   try {
-    const st = await wordApi('/me', null, 8000);
+    aiWord = { ...aiWord, uid, pending: wordApi('/me', null, 8000) };
+    const st = await aiWord.pending;
     aiWord = { uid, at: Date.now(), st };
-    return st;
+    return guestView(st);
   } catch {
+    aiWord = { ...aiWord, pending: null };
     // сервер молчит — не держим это полчаса: попробуем на следующем слове
     return none;
   }
 }
 
 const aiWordAsk = c => wordApi('/slovo', { word: c.word, sentence: c.sentence, lang: c.lang }, 20000);
+// слово и предложение спрашиваются одним запросом: кто первый попросил, тот и запустил
+function aiWordOnce() {
+  if (!wordCard.aiP) wordCard.aiP = aiWordAsk({ ...wordCard });
+  return wordCard.aiP;
+}
 
 function showWordAi(r) {
   const box = $('#gl-pop-mt');
@@ -3740,6 +3775,7 @@ bindClick('#gl-pop-save', () => {
     tags: ['мои слова'],
     text: c.word,
     ctx: c.sentence,   // предложение, откуда слово: для будущего повторения
+    ctxTr: c.sentTr || '',   // и его перевод, если был
     page: pairEl.dataset.page ? Number(pairEl.dataset.page) : currentPage(),
     ts: Date.now(),
     edited: 0,
@@ -3780,44 +3816,99 @@ function fitCard() {
   if (over > 0) pop.style.top = (parseFloat(pop.style.top) - Math.min(over, Math.max(0, r.top - 8))) + 'px';
 }
 
-/* Перевод всего предложения (хозяин 06.12.2026). Кому открыт ИИ — свой сервер (/fraza);
-   свой ключ OpenRouter — он; остальным — MyMemory: на предложениях он заметно лучше,
-   чем на отдельных словах. Второе нажатие прячет. */
-async function translateSentence() {
-  const box = $('#gl-pop-fraza'), btn = $('#gl-pop-fraza-btn');
-  if (!box || !wordCard.open) return;
-  if (box.dataset.done === '1') {
-    box.hidden = true;
-    box.dataset.done = '';
-    btn.textContent = 'Перевести предложение';
-    return;
+/* Предложение в карточке (хозяин 06.12.2026: «Предложение — лишнее нажатие… при нажатии
+   на любое слово всегда приводится полностью предложение, где слово выделено жирным»).
+   Сверху — само предложение со словом, под ним — перевод:
+   1. из книги, если у неё есть пары предложений (bookSentence — режим «по предложениям»);
+   2. кому открыт ИИ — тем же запросом, что слово (/slovo отдаёт и «s» с **словом**);
+   3. свой ключ OpenRouter — им; иначе MyMemory (на предложениях он хорош). Слово в
+      машинном переводе выделяем догадкой по словарю (boldGuess) — где нашлось. */
+function renderSentenceSrc() {
+  const box = $('#gl-pop-fraza'), src = $('#gl-sent-text'), tr = $('#gl-sent-tr');
+  if (!box || !src || !tr) return;
+  const c = wordCard;
+  src.textContent = '';
+  src.setAttribute('lang', c.lang);
+  const rel = c.start - (c.sentStart || 0);
+  if (rel >= 0 && rel + c.word.length <= c.sentence.length && c.sentence.substr(rel, c.word.length) === c.word) {
+    src.appendChild(document.createTextNode(c.sentence.slice(0, rel)));
+    const b = document.createElement('b');
+    b.textContent = c.word;
+    src.appendChild(b);
+    src.appendChild(document.createTextNode(c.sentence.slice(rel + c.word.length)));
+  } else {
+    src.textContent = c.sentence;
   }
-  const c = { ...wordCard };
-  const stale = () => wordCard.member !== c.member || wordCard.start !== c.start || box.dataset.done !== '1';
-  const show = (text, note, err) => {
-    box.textContent = '';
-    box.classList.toggle('gl-pop-err', !!err);
-    const t = document.createElement('span');
-    t.textContent = text;
-    box.appendChild(t);
-    if (note) {
-      const sm = document.createElement('small');
-      sm.textContent = note;
-      box.appendChild(sm);
+  tr.textContent = '';
+  tr.className = '';
+  box.hidden = c.sentence.trim() === c.word.trim();   // «предложение» из одного слова (заголовок) не повторяем
+}
+
+// текст со **звёздочками** → узлы с <b>
+function setSentTr(text, note, cls) {
+  const tr = $('#gl-sent-tr');
+  if (!tr) return;
+  tr.textContent = '';
+  tr.className = cls || '';
+  const parts = String(text || '').split(/\*\*(.+?)\*\*/);
+  parts.forEach((p, i) => {
+    if (!p) return;
+    if (i % 2) { const b = document.createElement('b'); b.textContent = p; tr.appendChild(b); }
+    else tr.appendChild(document.createTextNode(p));
+  });
+  if (note) {
+    const sm = document.createElement('small');
+    sm.textContent = note;
+    tr.appendChild(sm);
+  }
+  wordCard.sentTr = String(text || '').replace(/\*\*/g, '');
+  fitCard();
+}
+
+// где в машинном переводе предложения наше слово: ищем русские слова из словаря по основе
+function boldGuess(tr, d, wordTr) {
+  const cands = [];
+  if (wordTr) cands.push(...String(wordTr).split(/[,;]/));
+  if (d && d.s) for (const g of d.s) cands.push(...(g.r || []));
+  const esc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const cand of cands) {
+    for (const w of cand.trim().split(/\s+/)) {
+      if (w.length < 4) continue;
+      const stem = w.toLowerCase().slice(0, Math.max(4, w.length - 2));
+      const m = tr.match(new RegExp('(^|[^\\p{L}])(' + esc(stem) + '\\p{L}*)', 'iu'));
+      if (m) {
+        const at = m.index + m[1].length;
+        return tr.slice(0, at) + '**' + m[2] + '**' + tr.slice(at + m[2].length);
+      }
     }
-    box.hidden = false;
-    fitCard();
-  };
-  box.dataset.done = '1';
-  btn.textContent = 'Скрыть перевод предложения';
-  show('Перевожу предложение…');
+  }
+  return tr;
+}
+
+// перевод предложения из самой книги — появится вместе с парами предложений (режим «по предложениям»)
+function bookSentence(c) {
+  return typeof bookSentencePair === 'function' ? bookSentencePair(c) : null;
+}
+
+async function fillSentence() {
+  const box = $('#gl-pop-fraza');
+  if (!box || box.hidden) return;
+  const c = { ...wordCard };
+  const stale = () => wordCard.member !== c.member || wordCard.start !== c.start || !wordCard.open;
+  const fromBook = bookSentence(c);
+  if (fromBook) { setSentTr(fromBook, 'перевод из книги'); return; }
+  if (c.lang === 'ru') return;
+  setSentTr('Перевожу предложение…', '', 'gl-sent-wait');
   const st = await aiWordStatus();
   if (stale()) return;
   if (st.ai) {
     try {
-      const r = await wordApi('/fraza', { text: c.sentence, lang: c.lang }, 20000);
+      const r = await aiWordOnce();
       if (stale()) return;
-      show(r.t, 'ИИ · перевод предложения');
+      if (r && r.s) { setSentTr(r.s, 'ИИ · перевод предложения'); return; }
+      const f = await wordApi('/fraza', { text: c.sentence, lang: c.lang }, 20000);
+      if (stale()) return;
+      setSentTr(f.t, 'ИИ · перевод предложения');
       return;
     } catch (err) {
       if (stale()) return;
@@ -3836,17 +3927,19 @@ async function translateSentence() {
     try {
       const r = await t();
       if (stale()) return;
-      show(r.text, `машинный перевод · ${r.provider.label}`);
+      const d = await c.dictP;
+      if (stale()) return;
+      setSentTr(boldGuess(r.text, d, wordCard.translation), `машинный перевод · ${r.provider.label}`);
       return;
     } catch (err) {
       last = err;
       if (stale()) return;
     }
   }
-  show(isNetErr(last) ? 'Переводчик не ответил: нет связи с сервисом.'
-    : 'Не удалось перевести: ' + ((last && last.message) || 'неизвестная ошибка'), '', true);
+  setSentTr(isNetErr(last) ? 'Перевод предложения не пришёл: нет связи с сервисом.'
+    : 'Не удалось перевести предложение.', '', 'gl-pop-err');
 }
-bindClick('#gl-pop-fraza-btn', translateSentence);
+bindClick('#gl-pop-x', closeGlossPop);
 
 /* ===== ГЛОССАРИЙ (SPEC 3.4f) ==============================================
  * Ссылка мастера [`термин`](glossary.md#якорь) рисуется парсером кнопкой .gterm.
@@ -8222,7 +8315,10 @@ async function renderAccount() {
   if (aiState) aiState.hidden = true;
   if (user && aiBtn) aiWordStatus(true).then(st => {
     aiBtn.hidden = !st.admin;
-    if (st.ai && !st.admin) {
+    if (st.asGuest) {
+      aiState.textContent = 'Карточка слова сейчас показана вам как читателю без доступа (переключатель — в «Доступ к ИИ-переводу»).';
+      aiState.hidden = false;
+    } else if (st.ai && !st.admin) {
       aiState.textContent = 'Перевод слов через ИИ открыт' + (st.kind ? ` (${st.kind}${st.until ? ' до ' + st.until : ''})` : '') + '.';
       aiState.hidden = false;
     }
@@ -8761,6 +8857,7 @@ function renderAid(d) {
 async function openAid() {
   $('#account').hidden = true;
   openOverlay($('#aidostup'));
+  if ($('#aid-asguest')) $('#aid-asguest').checked = aiAsGuest();
   $('#aid-body').textContent = 'Загружаю…';
   try {
     renderAid(await wordApi('/dostup'));
@@ -8770,6 +8867,14 @@ async function openAid() {
 }
 if ($('#acc-ai')) {
   $('#acc-ai').addEventListener('click', openAid);
+  if ($('#aid-asguest')) $('#aid-asguest').addEventListener('change', e => {
+    try {
+      if (e.target.checked) localStorage.setItem(AS_GUEST_KEY, '1');
+      else localStorage.removeItem(AS_GUEST_KEY);
+    } catch { /* приватный режим — переключатель проживёт до перезагрузки не дольше */ }
+    toast(e.target.checked ? 'Карточка слова теперь у вас — как у читателя без доступа'
+      : 'Карточка слова снова с ИИ');
+  });
   $('#aid-kind').addEventListener('change', e => {
     $('#aid-until').hidden = e.target.value === 'семья';
     $('#aid-until').required = e.target.value !== 'семья';

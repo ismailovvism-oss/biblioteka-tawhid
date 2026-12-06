@@ -706,12 +706,13 @@ body[data-gloss][data-gloss-ok] .pair.gl-unverified {
 .gl-pop-head { align-items: center; }
 .gl-pop-icon {
   display: inline-flex;
-  margin-left: auto;
   padding: 0.25rem;
   border: 0;
   border-radius: 6px;
   color: var(--accent);
 }
+/* крестик — в правом верхнем углу, рядом с тем местом, куда только что коснулись (06.12.2026) */
+.gl-pop-head .gl-pop-x { margin-left: auto; color: var(--muted); padding: 0.35rem; }
 #gl-pop-gloss, #gl-pop-mt { margin-top: 0.2rem; color: var(--fg); }
 #gl-pop-mt small { display: block; margin-top: 0.15rem; color: var(--muted); font-size: 0.75rem; }
 #gl-pop-mt.gl-pop-err > span { color: var(--muted); font-size: 0.85rem; }
@@ -719,10 +720,16 @@ body[data-gloss][data-gloss-ok] .pair.gl-unverified {
 /* словарь в карточке: значения по частям речи, под переводом «в этом месте» */
 /* транскрипция рядом со словом: шрифт с IPA-знаками, приглушённо */
 #gl-pop-ipa { margin-left: 0.4rem; color: var(--muted); font-size: 0.9rem; font-family: "Charis SIL", "Doulos SIL", "Gentium Plus", "Noto Serif", "DejaVu Sans", serif; }
-/* перевод всего предложения — под словарём, отделён чертой */
+/* предложение со словом и его перевод — сразу под переводом слова, отделены чертой */
 #gl-pop-fraza { margin-top: 0.4rem; padding-top: 0.35rem; border-top: 1px dashed var(--border); font-size: 0.9rem; line-height: 1.4; }
-#gl-pop-fraza small { display: block; margin-top: 0.2rem; color: var(--muted); font-size: 0.75rem; }
-#gl-pop-fraza.gl-pop-err > span { color: var(--muted); }
+#gl-pop-fraza .gl-sent-src { color: var(--muted); }
+#gl-pop-fraza .gl-sent-src b { color: var(--fg); }
+#gl-pop-fraza .gl-sent-src .gl-pop-icon { vertical-align: middle; padding: 0.1rem 0.25rem; }
+#gl-sent-tr { margin-top: 0.25rem; }
+#gl-sent-tr b { font-weight: 700; }
+#gl-sent-tr small { display: block; margin-top: 0.2rem; color: var(--muted); font-size: 0.75rem; }
+#gl-sent-tr.gl-sent-wait, #gl-sent-tr.gl-pop-err { color: var(--muted); font-size: 0.85rem; }
+.aid-guest { display: flex; gap: 0.5rem; align-items: flex-start; margin: 0.3rem 0 0.6rem; font-size: 0.9rem; }
 #gl-pop-dict { margin-top: 0.4rem; padding-top: 0.35rem; border-top: 1px dashed var(--border); font-size: 0.9rem; line-height: 1.35; }
 #gl-pop-mt[hidden] + #gl-pop-dict, #gl-pop-gloss[hidden] + #gl-pop-mt[hidden] + #gl-pop-dict { border-top: 0; padding-top: 0; margin-top: 0.2rem; }
 #gl-pop-dict .gl-dict-head { color: var(--muted); font-size: 0.8rem; margin-bottom: 0.1rem; }
