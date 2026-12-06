@@ -46,6 +46,7 @@ const DEFAULTS = {
   wordTap: 'auto',
   wordTapHint: false,  // подсказку «мимо слов — как раньше» показали
   ttsSlow: false,      // озвучка медленнее
+  parallelBy: 'para',  // параллельный текст: 'para' — по абзацам, 'sent' — по предложениям (где есть пары)
   marks: {},           // bookId → [пометка] — см. «пометки» ниже
   collections: [],     // сквозные тематические сборники из пометок
   // ↓ старые ключи: читаются один раз при миграции в marks и больше не пишутся
@@ -367,6 +368,7 @@ async function loadChapter(i, targetId) {
   if (warnings.length) console.warn(`Контракт, ${book.chapters[i].file}:`, warnings);
   renderChapter();
   ensureGlossChapter();   // фоном: подписи лягут на уже отрисованный текст
+  ensureAlignChapter();   // и пары предложений — тоже фоном
   // выделение режима перевода указывало в прежнюю главу — её узлов больше нет
   if (typeof clearMtSel === 'function') clearMtSel();
   renderDebug();
@@ -422,6 +424,7 @@ async function loadArticle(ci, targetId) {
     renderChapter();
     articleShown = bookId;
     ensureGlossChapter();
+    ensureAlignChapter();
     if (typeof clearMtSel === 'function') clearMtSel();
     renderDebug();
     recordReadDay();
@@ -870,6 +873,7 @@ function renderChapter() {
   if (settings.noTashkil) снятьТашкиль(stream);   // до сверки: она считает по показанному тексту
   const грТашкиль = $('#set-tashkil');
   if (грТашкиль) грТашкиль.hidden = !естьТашкиль;
+  layoutSentences();   // по предложениям — до пометок: обёртки строк текст не меняют
   сверитьПометки();
   applyMarks();
   applyGloss();   // подстрочник кладётся последним — поверх уже покрашенных пометок
@@ -3896,7 +3900,22 @@ async function fillSentence() {
   const c = { ...wordCard };
   const stale = () => wordCard.member !== c.member || wordCard.start !== c.start || !wordCard.open;
   const fromBook = bookSentence(c);
-  if (fromBook) { setSentTr(fromBook, 'перевод из книги'); return; }
+  if (fromBook) {
+    setSentTr(fromBook, 'перевод из книги');
+    // слово в переводе книги — по переводу слова (подпись, ИИ) и словарю, когда приедут
+    const d = await c.dictP;
+    if (stale()) return;
+    let wt = wordCard.translation;
+    if (!wt) {
+      const st = await aiWordStatus();
+      if (stale()) return;
+      if (st.ai && wordCard.aiP) {
+        try { const r = await wordCard.aiP; if (stale()) return; wt = r.t; } catch { /* без выделения */ }
+      }
+    }
+    setSentTr(boldGuess(fromBook, d, wt), 'перевод из книги');
+    return;
+  }
   if (c.lang === 'ru') return;
   setSentTr('Перевожу предложение…', '', 'gl-sent-wait');
   const st = await aiWordStatus();
@@ -3940,6 +3959,204 @@ async function fillSentence() {
     : 'Не удалось перевести предложение.', '', 'gl-pop-err');
 }
 bindClick('#gl-pop-x', closeGlossPop);
+
+/* ===== ПО ПРЕДЛОЖЕНИЯМ (06.12.2026) =====================================
+ * Хозяин: «кому-то удобнее читать по предложениям… параллельный перевод по предложениям».
+ * Пары предложений кладёт в книгу tools/align-sentences.py: `align/<глава>.json`, на каждый
+ * абзац — начала пар с обеих сторон (первые буквы, без пробелов и знаков). Книга объявляет их
+ * полем book.json "align": ["en", "ru"].
+ * Показ: абзац режется по этим началам на <span class="snt"> — текст члена пары не меняется,
+ * поэтому пометки, подписи под словами, карточка слова и поиск работают как раньше. Член пары
+ * и его <p> становятся display: contents, и строки ложатся в сетку пары: на компьютере две
+ * колонки строка в строку, на телефоне предложение, под ним перевод. Не нашлось начало, у
+ * абзаца несколько <p> — абзац остаётся целым. Перевод предложения в карточке слова берётся
+ * из той же пары и в режиме «по абзацам» (bookSentencePair).
+ */
+const alignData = new Map();   // `${bookId}/${файл главы}` → {s: {sid: [[начало_o, начало_t], …]}}
+const alignKey = file => `${bookId}/${file}`;
+
+function alignLangs() {
+  if (!book || !Array.isArray(book.align) || book.align.length !== 2) return null;
+  return book.align.every(l => book.languages.includes(l)) ? book.align : null;
+}
+const sentOn = () => settings.parallelBy === 'sent' && !!alignLangs();
+
+function updateSentSetting() {
+  const w = $('#set-sent-wrap');
+  if (w) w.hidden = !alignLangs();
+}
+
+async function ensureAlignChapter() {
+  updateSentSetting();
+  if (!alignLangs()) return;
+  const files = inStream().map(chapterFileOf).filter(Boolean);
+  let fresh = false;
+  await Promise.all(files.map(async file => {
+    const k = alignKey(file);
+    if (alignData.has(k)) return;
+    alignData.set(k, null);
+    try {
+      alignData.set(k, JSON.parse(await fetchBookText(`${base}align/${file.replace(/\.md$/, '')}.json`)));
+      fresh = true;
+    } catch { alignData.delete(k); }   // нет файла или сети — абзацы останутся целыми
+  }));
+  if (fresh && sentOn()) applySentences();
+}
+
+function alignBeads(pairEl) {
+  const data = alignData.get(alignKey(chapterFileOf(Number(pairEl.dataset.chapter))));
+  const beads = data && data.s && data.s[pairEl.dataset.id];
+  return beads && beads.length ? beads : null;
+}
+
+// единственный абзац члена пары (несколько — не режем)
+function soleP(member) {
+  const ps = member ? [...member.children].filter(el => el.tagName === 'P') : [];
+  return ps.length === 1 ? ps[0] : null;
+}
+
+// текст абзаца плоской строкой и как найти по номеру буквы её узел
+function flatText(p) {
+  const nodes = [];
+  let text = '';
+  const tw = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+  let n;
+  while ((n = tw.nextNode())) { nodes.push([n, text.length]); text += n.data; }
+  const nodeAt = i => {
+    for (let k = nodes.length - 1; k >= 0; k--) if (nodes[k][1] <= i) return [nodes[k][0], i - nodes[k][1]];
+    return null;
+  };
+  return { text, nodeAt };
+}
+
+/* Где в тексте абзаца начинается каждая пара. Ищем начало по буквам и цифрам, затем
+   отступаем назад через кавычку или тире перед первой буквой: «"Sit down» режется перед
+   кавычкой, а не после неё. → [плоский номер], null — если хоть одно начало не нашлось. */
+function findCuts(text, anchors) {
+  let norm = '';
+  const map = [];
+  for (let i = 0; i < text.length; i++) {
+    if (!/[\p{L}\p{N}]/u.test(text[i])) continue;
+    for (const c of text[i].toLowerCase()) { norm += c; map.push(i); }
+  }
+  const cuts = [];
+  let from = 0;
+  for (let k = 0; k < anchors.length; k++) {
+    const a = anchors[k];
+    const pos = a ? norm.indexOf(a, from) : -1;
+    if (pos < 0) return null;
+    let c = map[pos];
+    while (c > 0 && !/\s/.test(text[c - 1]) && !/[\p{L}\p{N}]/u.test(text[c - 1])) c--;
+    cuts.push(k === 0 ? 0 : c);
+    from = pos + 1;
+  }
+  return cuts;
+}
+
+function wrapSentences(pairEl) {
+  const langs = alignLangs(), beads = langs && alignBeads(pairEl);
+  if (!beads || beads.length < 2) return false;   // одна пара на абзац — резать нечего
+  const sides = langs.map((l, i) => {
+    const member = pairEl.querySelector(`.member.lang-${l}`);
+    const p = soleP(member);
+    if (!p) return null;
+    const ft = flatText(p);
+    const cuts = findCuts(ft.text, beads.map(b => b[i]));
+    return cuts && { member, p, ft, cuts };
+  });
+  if (!sides[0] || !sides[1]) return false;
+  const n = beads.length;
+  sides.forEach((sd, i) => {
+    // с конца к началу: так уже найденные места в тексте остаются верными
+    const pts = sd.cuts.map(c => sd.ft.nodeAt(c));
+    let next = null;
+    for (let k = n - 1; k >= 0; k--) {
+      const r = document.createRange();
+      if (k === 0 || !pts[k]) r.setStart(sd.p, 0); else r.setStart(pts[k][0], pts[k][1]);
+      if (next) r.setEndBefore(next); else r.setEnd(sd.p, sd.p.childNodes.length);
+      const span = document.createElement('span');
+      span.className = 'snt ' + (i ? 'snt-t' : 'snt-o');
+      span.dataset.k = String(k);
+      span.style.setProperty('--rd', String(k + 1));
+      span.style.setProperty('--rs', String(2 * k + 1 + i));
+      span.appendChild(r.extractContents());
+      r.insertNode(span);
+      next = span;
+    }
+  });
+  // плашки и картинки — после всех строк, во всю ширину, по порядку
+  let extra = 0;
+  for (const sd of sides) {
+    for (const el of sd.member.children) {
+      if (el === sd.p) continue;
+      el.classList.add('snt-x');
+      el.style.setProperty('--rd', String(n + 1 + extra));
+      el.style.setProperty('--rs', String(2 * n + 1 + extra));
+      extra++;
+    }
+  }
+  pairEl.classList.add('snt');
+  return true;
+}
+
+function unwrapSentences(pairEl) {
+  pairEl.querySelectorAll('span.snt').forEach(s => s.replaceWith(...s.childNodes));
+  pairEl.querySelectorAll('.snt-x').forEach(el => {
+    el.classList.remove('snt-x');
+    el.style.removeProperty('--rd');
+    el.style.removeProperty('--rs');
+  });
+  pairEl.querySelectorAll('.member > p').forEach(p => p.normalize());
+  pairEl.classList.remove('snt');
+}
+
+// только обернуть или снять — без пометок и подписей (для renderChapter, где они идут следом)
+function layoutSentences() {
+  stream.querySelectorAll('.pair.snt').forEach(unwrapSentences);
+  if (!sentOn()) return;
+  stream.querySelectorAll('.pair').forEach(p => { if (!p.classList.contains('is-footnote')) wrapSentences(p); });
+}
+
+// смена режима или приезд пар: пометки и подписи снять, перестроить, положить обратно
+function applySentences() {
+  if (!stream || !book) return;
+  if (!sentOn() && !stream.querySelector('.pair.snt')) return;
+  stream.querySelectorAll('.member').forEach(m => glClear(m));
+  stream.querySelectorAll('mark.hl').forEach(unwrap);
+  layoutSentences();
+  applyMarks();
+  applyGloss();
+}
+
+/* Перевод предложения из самой книги — для карточки слова, в любом режиме. Абзац из одного
+   предложения с обеих сторон — перевод весь абзац; иначе — пара по началам. */
+function bookSentencePair(c) {
+  const langs = alignLangs();
+  if (!langs || c.lang !== langs[0] || !c.member) return null;
+  const pairEl = c.member.closest('.pair');
+  const other = pairEl && pairEl.querySelector(`.member.lang-${langs[1]}`);
+  const p = soleP(c.member), q = soleP(other);
+  if (!p || !q) return null;
+  const pt = flatText(p), qt = flatText(q);
+  // где абзац начинается в тексте члена пары (перед ним может быть номер, заголовок)
+  const r = document.createRange();
+  r.setStart(c.member, 0);
+  r.setEndBefore(p);
+  const base0 = r.toString().length;
+  const pos = c.start - base0;
+  const beads = alignBeads(pairEl);
+  if (!beads) {
+    // одно предложение с обеих сторон — переводом служит весь абзац
+    const one = (t, l) => sentenceSpan(t, 0, l).text.length >= t.trim().length - 1;
+    return one(pt.text, langs[0]) && one(qt.text, langs[1]) ? qt.text.trim() : null;
+  }
+  const co = findCuts(pt.text, beads.map(b => b[0]));
+  const ct = findCuts(qt.text, beads.map(b => b[1]));
+  if (!co || !ct) return null;
+  let k = 0;
+  while (k + 1 < co.length && co[k + 1] <= pos) k++;
+  return qt.text.slice(ct[k], k + 1 < ct.length ? ct[k + 1] : qt.text.length).trim() || null;
+}
 
 /* ===== ГЛОССАРИЙ (SPEC 3.4f) ==============================================
  * Ссылка мастера [`термин`](glossary.md#якорь) рисуется парсером кнопкой .gterm.
@@ -5019,6 +5236,7 @@ function syncSettingControls() {
   $('#set-align').value = settings.align;
   $('#set-goal').value = String(goalMin());
   if ($('#set-wordtap')) $('#set-wordtap').value = settings.wordTap || 'auto';
+  if ($('#set-sent')) $('#set-sent').value = settings.parallelBy || 'para';
   $('#set-debug').checked = settings.debug;
 }
 
@@ -5423,6 +5641,12 @@ $('#set-goal').addEventListener('change', e => {
 });
 
 // с проверкой узла: при старой разметке из кеша его нет (см. bindSelAction)
+if ($('#set-sent')) $('#set-sent').addEventListener('change', e => {
+  settings.parallelBy = e.target.value;
+  saveSettings();
+  applySentences();
+  updateActive();
+});
 if ($('#set-wordtap')) $('#set-wordtap').addEventListener('change', e => {
   settings.wordTap = e.target.value;
   saveSettings();

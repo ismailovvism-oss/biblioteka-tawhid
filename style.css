@@ -497,6 +497,34 @@ body[data-layout="h"][data-colrtl] .pair > .member[dir="rtl"] {
   padding-left: 1.2rem;
 }
 
+/* ===== по предложениям (06.12.2026) =====
+   Член пары и его <p> растворяются (display: contents), строки-предложения <span.snt>
+   ложатся в сетку пары: --rd — строка в две колонки, --rs — строка в одну колонку. Только
+   при обоих языках: в одноязычном чтении (data-peek) пара показывается как обычно. */
+body:not([data-peek]) .pair.snt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 1.2rem;
+  row-gap: 0.4rem;
+  align-items: start;
+}
+body:not([data-peek]) .pair.snt > .member,
+body:not([data-peek]) .pair.snt > .member > p { display: contents; }
+body:not([data-peek]) .pair.snt .snt { display: block; }
+body:not([data-peek]) .pair.snt .snt-o { grid-column: 1; grid-row: var(--rd); }
+body:not([data-peek]) .pair.snt .snt-t { grid-column: 2; grid-row: var(--rd); }
+body:not([data-peek]) .pair.snt .snt-x { grid-column: 1 / -1; grid-row: var(--rd); margin-top: 0.3rem; }
+/* строки отделены тонкой линией — глаз не перескакивает на соседнюю пару */
+body:not([data-peek]) .pair.snt .snt[data-k]:not([data-k="0"]) { border-top: 1px dotted var(--border); padding-top: 0.4rem; }
+/* одна колонка (телефон, «вертикальная»): предложение, под ним перевод — тише и мельче */
+body[data-layout="v"]:not([data-peek]) .pair.snt { grid-template-columns: minmax(0, 1fr); row-gap: 0.1rem; }
+body[data-layout="v"]:not([data-peek]) .pair.snt .snt-o,
+body[data-layout="v"]:not([data-peek]) .pair.snt .snt-t { grid-column: 1; grid-row: var(--rs); }
+body[data-layout="v"]:not([data-peek]) .pair.snt .snt-t { color: var(--muted); font-size: 0.95em; padding-bottom: 0.45rem; }
+/* в одну колонку черта — только перед новой парой, не между предложением и его переводом */
+body[data-layout="v"]:not([data-peek]) .pair.snt .snt-t[data-k] { border-top: 0; padding-top: 0; }
+body[data-layout="v"]:not([data-peek]) .pair.snt .snt-x { grid-row: var(--rs); }
+
 /* ===== сноски ===== */
 .fnref {
   padding: 0 0.2em;
