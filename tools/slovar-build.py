@@ -14,7 +14,36 @@ POS_RU = {"noun": "сущ.", "verb": "гл.", "adj": "прил.", "adv": "нар
 SKIP_POS = {"name", "character", "symbol", "prefix", "suffix", "affix"}
 OK_WORD = re.compile(r"^[^\W\d_]+(?:[ '’\-][^\W\d_]+)*$")
 MAX_GROUPS, MAX_WORDS, MAX_PER_GROUP, MAX_G = 6, 12, 4, 50
-MAX_SHARD, MAX_TOTAL = 300_000, 10_000_000
+# с транскрипцией (04.12.2026 → 06.12.2026) словарь вырос: файл до 380 КБ (~100 КБ сжатым), всего до 14 МБ
+MAX_SHARD, MAX_TOTAL = 380_000, 14_000_000
+
+
+# Транскрипция: британская (так в наших школьных словарях), нет — американская, потом любая
+# не устаревшая и не диалектная. «ɹ» Викисловаря пишем привычным «r».
+IPA_PREFER = ("Received-Pronunciation", "UK", "British", "General-American", "US")
+IPA_SKIP = {"obsolete", "Early", "Modern", "Scotland", "Northern-Ireland", "Ireland", "dialectal",
+            "archaic", "India", "South-Africa", "Southern", "Northern-England", "Geordie"}
+
+
+def pick_ipa(sounds):
+    best, rank = None, 99
+    for snd in sounds or []:
+        ipa = snd.get("ipa") if isinstance(snd, dict) else None
+        if not isinstance(ipa, str) or not ipa.startswith(("/", "[")):
+            continue
+        tags = set(snd.get("tags") or [])
+        if tags & IPA_SKIP:
+            continue
+        r = min([IPA_PREFER.index(t) for t in tags if t in IPA_PREFER] or [len(IPA_PREFER)])
+        if r < rank:
+            best, rank = ipa, r
+    if not best:
+        return ""
+    best = best.strip("/[]").split(",")[0].strip()
+    # как в обычном словаре: без точек слогов, связок «t͡ʃ», тёмного «ɫ» и значка неслоговости
+    for a, b in (("ɹ", "r"), ("ɫ", "l"), (".", ""), ("\u0361", ""), ("\u035c", ""), ("\u032f", ""), ("ɾ", "t"), ("ʰ", "")):
+        best = best.replace(a, b)
+    return best if 0 < len(best) <= 40 else ""
 
 
 def clean_ru(w):
@@ -53,6 +82,7 @@ def main():
     lemmas = {}   # заголовок -> [леммы по form_of] (took -> take)
     alts = {}     # заголовок -> [«другое написание» по alt_of] (grey -> gray)
     fr = {}       # частоты (--freq): из нескольких лемм берём самую ходовую
+    ipas = {}     # заголовок -> транскрипция (первая подходящая из его статей)
     if freq_path:
         for l in open(freq_path, encoding="utf-8"):
             a, _, b = l.rstrip("\n").partition("\t")
@@ -75,6 +105,10 @@ def main():
         if not h or not OK_WORD.match(h):
             continue
         pr = POS_RU.get(pos, "")
+        if h not in ipas and e.get("sounds"):
+            t = pick_ipa(e["sounds"])
+            if t:
+                ipas[h] = t
         trs = list(e.get("translations") or [])
         for s in e.get("senses") or []:
             trs.extend(s.get("translations") or [])
@@ -160,6 +194,12 @@ def main():
     for h, lm in final.items():
         words.setdefault(h, {})["l"] = lm
         nform += 1
+    nipa = 0
+    for h, v in words.items():
+        if h in ipas:
+            v["t"] = ipas[h]
+            nipa += 1
+    print("с транскрипцией:", nipa, file=sys.stderr)
 
     def pack(ws):
         sh = {}

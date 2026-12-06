@@ -1759,6 +1759,8 @@ stream.addEventListener('click', e => {
   if (hl && window.getSelection().isCollapsed) { openMarkEditor(hl.dataset.mark); return; }
   // слово изучаемого языка — карточка слова; касание мимо слов идёт дальше, как раньше
   if (wordTapCard(e)) return;
+  // карточка была открыта — касание мимо слова её закрывает, и только (без «подсмотра»)
+  if (glPop && Date.now() - (wordCard.openedAt || 0) >= 400) { closeGlossPop(); return; }
   // одноязычный режим: тап по паре раскрывает/прячет второй язык (не мешаем выделению)
   if (settings.visibility !== 'both' && window.getSelection().isCollapsed) {
     const pairEl = e.target.closest('.pair');
@@ -3283,6 +3285,11 @@ function openWordCard(member, start, end, gloss, rect) {
     translation: gloss || '',
   });
   glPop = wordCard;
+  wordCard.openedAt = Date.now();   // касание, открывшее карточку, не должно её же и закрыть
+  const ipa = $('#gl-pop-ipa'), fr = $('#gl-pop-fraza'), frBtn = $('#gl-pop-fraza-btn');
+  if (ipa) { ipa.hidden = true; ipa.textContent = ''; }
+  if (fr) { fr.hidden = true; fr.textContent = ''; fr.dataset.done = ''; }
+  if (frBtn) frBtn.textContent = 'Перевести предложение';
   $('#gl-pop-word').textContent = wordCard.word;
   $('#gl-pop-word').setAttribute('lang', lang);
   $('#gl-pop-gloss').textContent = gloss || '';
@@ -3292,7 +3299,11 @@ function openWordCard(member, start, end, gloss, rect) {
   const me = { member, start };
   if ($('#gl-pop-dict')) $('#gl-pop-dict').hidden = true;
   wordCard.dictP = dictLookup(lang, wordCard.word).then(d => {
-    if (wordCard.member === me.member && wordCard.start === me.start) renderDict(d);
+    if (wordCard.member === me.member && wordCard.start === me.start) {
+      renderDict(d);
+      if (ipa && d && d.t) { ipa.textContent = `[${d.t}]`; ipa.hidden = false; }
+      fitCard();
+    }
     return d;
   }, () => null);
   if (!gloss) translateWord();
@@ -3343,6 +3354,7 @@ function showWordMt(text, note, retry) {
     b.addEventListener('click', () => translateWord());
     box.appendChild(b);
   }
+  fitCard();
 }
 
 /* Сбой сети браузер называет по-своему: Chrome — «Failed to fetch», Firefox —
@@ -3492,6 +3504,7 @@ function showWordAi(r) {
   s.textContent = 'ИИ · с учётом предложения';
   box.appendChild(s);
   box.hidden = false;
+  fitCard();
 }
 
 /* ── Словарь из Викисловаря (slovar/en-ru, CC BY-SA 4.0; сборка — tools/slovar-build.py) ──
@@ -3586,19 +3599,22 @@ async function dictLookup(lang, word) {
     const s = await dictShard(lang, dictShardKey(h));
     return (s && s.w && s.w[h]) || null;
   };
+  // транскрипция — только своя у самого слова; у угаданной формы (offices) её нет,
+  // зато есть у леммы, и она показывается при ней: «offices → office [ˈɒfɪs]»
   for (const head of [w, ...guessLemmas(w)]) {
     const e = await get(head);
     if (!e) continue;
     const from = head !== w ? w : '';
+    const t = from ? '' : (e.t || '');
     // форма слова: took → take (сборка сводит цепочки, так что лемма — статья со значениями)
     if (e.l && e.l !== head) {
       const le = await get(e.l);
-      if (!e.s && le && le.s) return { head: e.l, from: w, s: le.s };
+      if (!e.s && le && le.s) return { head: e.l, from: w, s: le.s, t, lt: le.t || '' };
       // своё значение и ещё форма: left — «левый» и прошедшее от leave «уйти»
-      if (e.s) return { head, from, s: e.s, lemma: e.l, ls: le && le.s };
+      if (e.s) return { head, from, s: e.s, lemma: e.l, ls: le && le.s, t, lt: from ? (e.t || '') : '' };
       continue;
     }
-    if (e.s) return { head, from, s: e.s };
+    if (e.s) return { head, from, s: e.s, t, lt: from ? (e.t || '') : '' };
   }
   return null;
 }
@@ -3622,7 +3638,7 @@ function renderDict(d) {
   if (d.from) {
     const h = document.createElement('div');
     h.className = 'gl-dict-head';
-    h.textContent = `${d.from} → ${d.head}`;
+    h.textContent = `${d.from} → ${d.head}` + (d.lt ? ` [${d.lt}]` : '');
     h.setAttribute('lang', 'en');
     box.appendChild(h);
   }
@@ -3736,11 +3752,101 @@ bindClick('#gl-pop-save', () => {
   btn.textContent = 'Сохранено';
   toast('Слово сохранено: «Вырезки», тег «мои слова»');
 });
-bindClick('#gl-pop-close', closeGlossPop);
+/* Закрытие (хозяин 06.12.2026: «кнопка закрыть часто внизу, далеко пальцем тянуться»):
+   касание мимо карточки или по её тексту и пустому месту. Кнопки внутри работают как кнопки,
+   выделенный в карточке текст (скопировать перевод) её не закрывает. Касание, которое
+   карточку открыло (или открыло новую на другом слове), до сюда доходит тем же событием —
+   его пропускаем по времени открытия. */
+bindClick('#gl-pop-close', closeGlossPop);   // старая разметка из кеша
 document.addEventListener('click', e => {
-  if (glPop && !e.target.closest('#gl-pop') && !e.target.closest('span.gl')
-    && !(e.target.closest('.member') && stream.contains(e.target))) closeGlossPop();
+  if (!glPop) return;
+  if (Date.now() - (wordCard.openedAt || 0) < 400) return;
+  const inPop = e.target.closest('#gl-pop');
+  if (inPop) {
+    if (e.target.closest('button, a, input, select, textarea')) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && inPop.contains(sel.anchorNode)) return;
+  }
+  closeGlossPop();
 });
+
+// карточка выросла (словарь, перевод предложения) и ушла за низ экрана — поднять
+function fitCard() {
+  const pop = $('#gl-pop');
+  if (!pop || pop.hidden) return;
+  const r = pop.getBoundingClientRect();
+  const bottomGap = window.matchMedia && window.matchMedia('(pointer: coarse)').matches ? 64 : 8;
+  const over = r.bottom - (window.innerHeight - bottomGap);
+  if (over > 0) pop.style.top = (parseFloat(pop.style.top) - Math.min(over, Math.max(0, r.top - 8))) + 'px';
+}
+
+/* Перевод всего предложения (хозяин 06.12.2026). Кому открыт ИИ — свой сервер (/fraza);
+   свой ключ OpenRouter — он; остальным — MyMemory: на предложениях он заметно лучше,
+   чем на отдельных словах. Второе нажатие прячет. */
+async function translateSentence() {
+  const box = $('#gl-pop-fraza'), btn = $('#gl-pop-fraza-btn');
+  if (!box || !wordCard.open) return;
+  if (box.dataset.done === '1') {
+    box.hidden = true;
+    box.dataset.done = '';
+    btn.textContent = 'Перевести предложение';
+    return;
+  }
+  const c = { ...wordCard };
+  const stale = () => wordCard.member !== c.member || wordCard.start !== c.start || box.dataset.done !== '1';
+  const show = (text, note, err) => {
+    box.textContent = '';
+    box.classList.toggle('gl-pop-err', !!err);
+    const t = document.createElement('span');
+    t.textContent = text;
+    box.appendChild(t);
+    if (note) {
+      const sm = document.createElement('small');
+      sm.textContent = note;
+      box.appendChild(sm);
+    }
+    box.hidden = false;
+    fitCard();
+  };
+  box.dataset.done = '1';
+  btn.textContent = 'Скрыть перевод предложения';
+  show('Перевожу предложение…');
+  const st = await aiWordStatus();
+  if (stale()) return;
+  if (st.ai) {
+    try {
+      const r = await wordApi('/fraza', { text: c.sentence, lang: c.lang }, 20000);
+      if (stale()) return;
+      show(r.t, 'ИИ · перевод предложения');
+      return;
+    } catch (err) {
+      if (stale()) return;
+      if (err.status === 403 && aiWord.st) aiWord.st = { ...aiWord.st, ai: false };
+    }
+  }
+  const sel = settings.mtProvider;
+  const tries = [];
+  if (sel !== 'mymemory' && MT_PROVIDERS[sel] && MT_PROVIDERS[sel].available()) {
+    tries.push(() => mtTranslate(c.sentence, c.lang, 'ru', sel, { model: settings.mtModel }));
+  }
+  tries.push(() => mtTranslate(c.sentence, c.lang, 'ru', 'mymemory'),
+    () => pause(1200).then(() => mtTranslate(c.sentence, c.lang, 'ru', 'mymemory')));
+  let last = null;
+  for (const t of tries) {
+    try {
+      const r = await t();
+      if (stale()) return;
+      show(r.text, `машинный перевод · ${r.provider.label}`);
+      return;
+    } catch (err) {
+      last = err;
+      if (stale()) return;
+    }
+  }
+  show(isNetErr(last) ? 'Переводчик не ответил: нет связи с сервисом.'
+    : 'Не удалось перевести: ' + ((last && last.message) || 'неизвестная ошибка'), '', true);
+}
+bindClick('#gl-pop-fraza-btn', translateSentence);
 
 /* ===== ГЛОССАРИЙ (SPEC 3.4f) ==============================================
  * Ссылка мастера [`термин`](glossary.md#якорь) рисуется парсером кнопкой .gterm.
@@ -5387,6 +5493,7 @@ function anyPopupOpen() {
     !$('#img-overlay').hidden || !$('#page-popover').hidden;
 }
 function closeTopPopup() {
+  if ($('#gl-pop') && !$('#gl-pop').hidden) { closeGlossPop(); return true; }
   if (!$('#term-pop').hidden) { closeTermPop(); return true; }
   if (!$('#razbor').hidden) { closeRazbor(false); return true; }
   if (!$('#comic').hidden) { closeComic(false); return true; }
