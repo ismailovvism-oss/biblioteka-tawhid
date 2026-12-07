@@ -40,6 +40,10 @@ const DEFAULTS = {
      func — рисовать ли служебные слова (в данных они есть всегда);
      onlyVerified — не рисовать секторы, которых человек не выверял. */
   gloss: { on: false, size: 0.62, dim: 0.62, func: true, onlyVerified: false },
+  /* учебные пояснения (SPEC 3.4j): какие плашки книги — учебный слой, говорит её
+     манифест ("study"); здесь только выбор читателя: on — показывать ли их вообще,
+     off — виды, скрытые по одному (тип плашки: 'grammar', 'slang'…). */
+  study: { on: true, off: [] },
   /* слово по касанию (блок «СЛОВО ПО КАСАНИЮ»): auto — в иностранных языках, кроме
      арабского; all — и в арабском; off — выключено. Арабский по умолчанию выключен:
      в исламских книгах касание каждого слова открывало бы машинный перевод. */
@@ -123,6 +127,7 @@ const settings = loadSettings();
    Заодно это рвёт общую ссылку с DEFAULTS: без копии правка настроек меняла бы
    сам DEFAULTS, и «сбросить» возвращал бы уже испорченное значение. */
 settings.gloss = Object.assign({}, DEFAULTS.gloss, settings.gloss || {});
+settings.study = studySettings(settings.study);
 
 /* Миграция старых ключей в `marks`. Выполняется один раз и НЕ трогает исходные
    массивы, пока не сложит всё новое: если что-то пойдёт не так, прежние закладки
@@ -368,6 +373,7 @@ async function loadChapter(i, targetId) {
   if (warnings.length) console.warn(`Контракт, ${book.chapters[i].file}:`, warnings);
   renderChapter();
   ensureGlossChapter();   // фоном: подписи лягут на уже отрисованный текст
+  applyStudy();
   ensureAlignChapter();   // и пары предложений — тоже фоном
   // выделение режима перевода указывало в прежнюю главу — её узлов больше нет
   if (typeof clearMtSel === 'function') clearMtSel();
@@ -424,6 +430,7 @@ async function loadArticle(ci, targetId) {
     renderChapter();
     articleShown = bookId;
     ensureGlossChapter();
+    applyStudy();
     ensureAlignChapter();
     if (typeof clearMtSel === 'function') clearMtSel();
     renderDebug();
@@ -3194,6 +3201,66 @@ function setGlossMode(on) {
 
 bindClick('#btn-gloss', () => setGlossMode(!settings.gloss.on));
 
+/* ===== УЧЕБНЫЕ ПОЯСНЕНИЯ (SPEC 3.4j) =====
+ * В учебных книгах под абзацами стоят свёрнутые плашки: грамматика, живой язык, слова
+ * главы, вопросы к главе… Это обычные callout’ы; какие из них учебный слой, книга
+ * говорит в манифесте: "study": { "grammar": "Грамматика", … }. Читатель выключает их
+ * кнопкой с лампочкой целиком или в настройках по видам — кому-то они не нужны.
+ * Прячем стилем, не перерисовывая текст: правило действует и на главы, которые
+ * дорисуются потом (лента статьи, следующая глава), и ничего не сдвигает в разметке.
+ */
+
+// настройки из хранилища или аккаунта: чужое и битое — к виду по умолчанию
+function studySettings(v) {
+  const s = Object.assign({}, DEFAULTS.study, v && typeof v === 'object' ? v : {});
+  s.on = s.on !== false;
+  s.off = Array.isArray(s.off) ? s.off.filter(t => typeof t === 'string') : [];
+  return s;
+}
+
+// виды учебных плашек открытой книги — в порядке манифеста
+function studyTypes() {
+  const st = book && book.study;
+  if (!st || typeof st !== 'object' || Array.isArray(st)) return [];
+  return Object.keys(st).filter(t => /^[a-z][a-z0-9-]*$/.test(t));
+}
+
+const studyShown = () => settings.study.on && studyTypes().some(t => !settings.study.off.includes(t));
+
+function applyStudy() {
+  let el = document.getElementById('study-style');
+  if (!el) {
+    el = document.createElement('style');
+    el.id = 'study-style';
+    document.head.appendChild(el);
+  }
+  const types = studyTypes();
+  const hide = settings.study.on ? types.filter(t => settings.study.off.includes(t)) : types;
+  el.textContent = hide.length ? hide.map(t => `#stream .callout-${t}`).join(', ') + ' { display: none; }' : '';
+  const btn = $('#btn-study');
+  if (btn) {
+    btn.hidden = !types.length;
+    btn.classList.toggle('on', studyShown());
+    btn.title = studyShown() ? 'Учебные пояснения показаны — скрыть' : 'Учебные пояснения скрыты — показать';
+  }
+  setupStudySettings();
+}
+
+function setStudyMode(on, { quiet = false } = {}) {
+  if (!studyTypes().length) {
+    toast(book ? 'В этой книге нет учебных пояснений' : 'Сначала откройте книгу');
+    return;
+  }
+  settings.study.on = !!on;
+  // включили, а все виды выключены по одному — показываем все, иначе кнопка «не работает»
+  if (on && studyTypes().every(t => settings.study.off.includes(t))) settings.study.off = [];
+  saveSettings();
+  applyStudy();
+  if (!quiet) toast(on ? 'Пояснения показаны' : 'Пояснения скрыты. Вернуть — та же кнопка с лампочкой');
+}
+
+bindClick('#btn-study', () => setStudyMode(!studyShown()));
+
 /* ===== СЛОВО ПО КАСАНИЮ =====================================================
  * Касание слова изучаемого языка — карточка: перевод в этом месте, озвучка слова,
  * предложения и абзаца, «В мои слова». Как в Smart Book: простое касание, без режима
@@ -4352,6 +4419,53 @@ $('#sharh-body').addEventListener('click', e => {
 bindClick('#sharh-close', () => { $('#sharh-panel').hidden = true; consumeOverlayMark(); });
 
 /* ── настройки подстрочника ──────────────────────────────────────────────── */
+
+// блок «Учебные пояснения» в настройках — только у книг, где они есть
+function setupStudySettings() {
+  const wrap = $('#set-study');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const types = studyTypes();
+  if (!types.length) return;
+
+  const group = document.createElement('div');
+  group.className = 'font-group';
+  const head = document.createElement('div');
+  head.className = 'font-lang';
+  head.textContent = 'Учебные пояснения';
+  group.appendChild(head);
+
+  const row = (text, checked, onChange, sub) => {
+    const label = document.createElement('label');
+    label.className = 'row' + (sub ? ' study-sub' : '');
+    label.append(text);
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = checked;
+    cb.addEventListener('change', () => onChange(cb.checked));
+    label.appendChild(cb);
+    return label;
+  };
+  group.appendChild(row('Показывать пояснения', !!settings.study.on, v => setStudyMode(v, { quiet: true })));
+  if (settings.study.on) {
+    for (const t of types) {
+      group.appendChild(row(String(book.study[t] || t), !settings.study.off.includes(t), v => {
+        const off = new Set(settings.study.off);
+        if (v) off.delete(t); else off.add(t);
+        settings.study.off = [...off];
+        saveSettings();
+        applyStudy();
+      }, true));
+    }
+  }
+
+  const info = document.createElement('p');
+  info.className = 'set-hint';
+  info.textContent = 'Свёрнутые плашки под абзацами. Выбор общий для всех учебных книг; '
+    + 'быстро скрыть и вернуть все — кнопка с лампочкой вверху.';
+  group.appendChild(info);
+  wrap.appendChild(group);
+}
 
 function setupGlossSettings() {
   const wrap = $('#set-gloss');
@@ -9964,6 +10078,7 @@ function acceptMove() {
     if (!своиБыли) {
       Object.assign(settings, там);
       settings.gloss = Object.assign({}, DEFAULTS.gloss, settings.gloss || {});
+      settings.study = studySettings(settings.study);
     } else {
       const свежее = (a, b) => ((b && b.ts) || 0) > ((a && a.ts) || 0) ? b : a;
       const last = Object.assign({}, settings.last);

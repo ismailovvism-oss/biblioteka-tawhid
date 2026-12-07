@@ -695,6 +695,9 @@ body[data-layout="v"]:not([data-peek]) .pair.snt .snt-x { grid-row: var(--rs); }
   text-overflow: ellipsis;
 }
 #btn-gloss.on { color: var(--accent); }
+/* учебные пояснения (SPEC 3.4j): лампочка горит, пока плашки показаны; виды — со сдвигом под общим флажком */
+#btn-study.on { color: var(--accent); }
+#set-study .study-sub { padding-inline-start: 1.1rem; }
 
 /* Сектор, который человек не выверял. Пунктиром под каждой подписью тут не обойтись:
    пока не выверено ничего, это пунктир на всей странице, то есть шум, который
@@ -943,6 +946,7 @@ body[data-view="library"] #btn-toc,
 body[data-view="library"] #btn-bookmark,
 body[data-view="library"] #btn-mtmode,
 body[data-view="library"] #btn-gloss,
+body[data-view="library"] #btn-study,
 body[data-view="library"] #btn-vis,
 body[data-view="library"] #btn-warn,
 body[data-view="library"] #bottombar { display: none !important; }
