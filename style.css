@@ -2902,3 +2902,55 @@ body[data-theme="dark"] #sharh-panel.is-otvet .otv-panel-label { color: #5fb8a2;
   border-radius: 1.2rem;
   text-align: center;
 }
+
+/* ===== Три полки пометок и выпадашка ✂ (№110, 13.12.2026) ===== */
+/* сохранённое слово в тексте — тонкий пунктир, без заливки */
+mark.hl.hl-word {
+  background: none;
+  text-decoration: underline dotted var(--mkb-blue);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 0.22em;
+}
+.clips-tabs .tab-n, #clips-menu .tab-n {
+  margin-left: 0.3em;
+  font-size: 0.78em;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+.clips-tabs .tab-n:empty, #clips-menu .tab-n:empty { display: none; }
+.clips-inbox { margin: 0.4rem 0 0.2rem; }
+/* строка слова в списке: «слово — перевод», под ним предложение */
+.word-head { display: block; font-size: 1rem; line-height: 1.35; }
+.word-head b { font-weight: 700; }
+.word-ctx { display: block; margin-top: 0.2rem; font-size: 0.86rem; color: var(--fg); opacity: 0.85; font-style: italic; }
+.word-ctx-tr { display: block; font-size: 0.82rem; color: var(--muted); }
+.mark-item.is-word { border-inline-start-color: var(--mkb-blue); }
+
+#clips-menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 15rem;
+  max-width: calc(100vw - 12px);
+  padding: 0.3rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+}
+#clips-menu button {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  column-gap: 0;
+  width: 100%;
+  padding: 0.45rem 0.6rem;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+#clips-menu button:hover, #clips-menu button:focus-visible { background: var(--bg); }
+#clips-menu small { grid-column: 1 / -1; color: var(--muted); font-size: 0.78rem; line-height: 1.3; }

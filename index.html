@@ -106,7 +106,7 @@
   <button id="btn-toc" type="button" title="Оглавление"><svg class="ico" aria-hidden="true"><use href="#i-list"/></svg></button>
   <button id="btn-search" type="button" title="Поиск (по книге или по всей библиотеке)"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg></button>
   <button id="btn-bookmark" type="button" title="Закладка на текущем месте"><svg class="ico" aria-hidden="true"><use href="#i-bookmark"/></svg></button>
-  <button id="btn-clips" type="button" title="Вырезки и сборники — всё, что вы выделили и записали"><svg class="ico" aria-hidden="true"><use href="#i-scissors"/></svg></button>
+  <button id="btn-clips" type="button" title="Мои пометки: слова, заметки, вопросы автору, сборники" aria-haspopup="menu" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-scissors"/></svg></button>
   <button id="btn-mtmode" type="button" title="Режим перевода: тап по слову — выделить, тап по второму — фраза целиком"><svg class="ico" aria-hidden="true"><use href="#i-globe"/></svg></button>
   <button id="btn-gloss" type="button" title="Подстрочник: перевод под словом" hidden><svg class="ico" aria-hidden="true"><use href="#i-gloss"/></svg></button>
   <button id="btn-study" type="button" title="Учебные пояснения" hidden><svg class="ico" aria-hidden="true"><use href="#i-bulb"/></svg></button>
@@ -221,6 +221,14 @@
     <input id="cm-range" type="range" min="1" max="1" value="1" aria-label="Перейти к кадру">
     <button id="cm-next" type="button" aria-label="Дальше">›</button>
   </div>
+</div>
+
+<!-- выпадашка ✂: четыре полки одного окна «Мои пометки» (№110, 13.12.2026) -->
+<div id="clips-menu" role="menu" hidden>
+  <button type="button" role="menuitem" data-tab="words"><b>Слова</b><span class="tab-n"></span><small>для учёбы: слово, перевод, предложение</small></button>
+  <button type="button" role="menuitem" data-tab="notes"><b>Заметки</b><span class="tab-n"></span><small>выделения, мысли, закладки — для себя</small></button>
+  <button type="button" role="menuitem" data-tab="questions"><b>Вопросы</b><span class="tab-n"></span><small>отправленные автору и его ответы</small></button>
+  <button type="button" role="menuitem" data-tab="colls"><b>Сборники</b><span class="tab-n"></span><small>подборки по теме из разных книг</small></button>
 </div>
 
 <div id="page-popover" hidden>
@@ -346,7 +354,7 @@
       <p class="about-line acc-note">Пароля нет. Войдя, вы храните заметки, сборники и место чтения в аккаунте — они будут на всех ваших устройствах, — и можете отправить заметку автору книги: об ошибке, с вопросом или возражением.</p>
       <p class="about-line acc-note">Большинство книг открыто всем и без входа; закрытые — только тем, кому их открыли.</p>
     </div>
-    <button type="button" id="acc-inbox" class="link-btn" hidden><svg class="ico" aria-hidden="true"><use href="#i-mail"/></svg> Заметки читателей<span id="acc-inbox-n"></span></button>
+    <button type="button" id="acc-inbox" class="link-btn" hidden><svg class="ico" aria-hidden="true"><use href="#i-mail"/></svg> Вопросы читателей<span id="acc-inbox-n"></span></button>
     <p class="about-line acc-note" id="acc-ai-state" hidden></p>
     <button type="button" id="acc-ai" class="link-btn" hidden><svg class="ico" aria-hidden="true"><use href="#i-key"/></svg> Доступ к ИИ-переводу</button>
     <button type="button" id="acc-stats" class="link-btn" hidden><svg class="ico"><use href="#i-chart"/></svg> Сколько читают — статистика библиотеки</button>
@@ -507,7 +515,7 @@
       <li><b>Выделите текст</b> → всплывёт панель: цветной кружок красит фрагмент, «<b><svg class="ico" aria-hidden="true"><use href="#i-pencil"/></svg> Заметка</b>» сразу открывает поле для мысли.</li>
       <li><b>Тап по выделению</b> — открыть пометку: сменить цвет, дописать заметку, навесить теги, положить в сборник. Удаление — там же, одним касанием ничего не пропадает.</li>
       <li><b><svg class="ico" aria-hidden="true"><use href="#i-bookmark"/></svg></b> — закладка на текущем месте (пометка без фрагмента). Все пометки книги — в оглавлении (<svg class="ico" aria-hidden="true"><use href="#i-list"/></svg>); «<b><svg class="ico" aria-hidden="true"><use href="#i-linkout"/></svg></b>» копирует ссылку на это место.</li>
-      <li><b><svg class="ico" aria-hidden="true"><use href="#i-scissors"/></svg> Вырезки</b> — свод всего выделенного и записанного <b>по всем книгам сразу</b>, с поиском и фильтрами по книге, тегу и цвету.</li>
+      <li><b><svg class="ico" aria-hidden="true"><use href="#i-scissors"/></svg> Мои пометки</b> — всё выделенное и записанное <b>по всем книгам сразу</b>, на четырёх полках: <b>Слова</b> (сохранённые из карточки слова — для учёбы), <b>Заметки</b> (для себя), <b>Вопросы</b> (отправленные автору, с его ответом) и <b>Сборники</b>. Кнопка открывает меню полок; поиск и фильтры — по книге, тегу и цвету.</li>
       <li><b>Сборники</b> — подборки вырезок по теме, собранные из разных книг. Готовый сборник копируется как текст (markdown) — в заметки, в статью, в разговор.</li>
       <li>Текст вырезки сохраняется <b>снимком</b>: подборка читается, даже если книга сейчас недоступна.</li>
     </ul>
@@ -616,11 +624,11 @@
   </div>
 </div>
 
-<!-- «Заметки читателей»: отправленные автору (галочка «Отправить автору»). Видны только
+<!-- «Вопросы читателей» (до 13.12.2026 — «Заметки читателей»): отправленные автору (галочка «Отправить автору»). Видны только
      редакторам — список решает база (note_editors, supabase/zametki.sql). -->
 <div id="inbox" class="overlay" hidden>
   <div class="sheet">
-    <h2>Заметки читателей <span id="inbox-count" class="sub-count"></span></h2>
+    <h2>Вопросы читателей <span id="inbox-count" class="sub-count"></span></h2>
     <div id="inbox-filters" class="chips"></div>
     <div id="inbox-body"></div>
   </div>
@@ -628,12 +636,14 @@
 
 <div id="clips" class="overlay" hidden>
   <div class="sheet">
-    <h2>Вырезки <span id="clips-count" class="sub-count"></span></h2>
+    <h2>Мои пометки <span id="clips-count" class="sub-count"></span></h2>
     <div class="chips clips-tabs">
-      <button id="clips-tab-all" type="button" class="chip on">Все пометки</button>
-      <button id="clips-tab-colls" type="button" class="chip">Сборники</button>
+      <button id="clips-tab-words" type="button" class="chip">Слова<span class="tab-n"></span></button>
+      <button id="clips-tab-notes" type="button" class="chip on">Заметки<span class="tab-n"></span></button>
+      <button id="clips-tab-questions" type="button" class="chip">Вопросы<span class="tab-n"></span></button>
+      <button id="clips-tab-colls" type="button" class="chip">Сборники<span class="tab-n"></span></button>
     </div>
-    <input id="clips-q" type="search" placeholder="Искать в вырезках и заметках…" autocomplete="off">
+    <input id="clips-q" type="search" placeholder="Искать в заметках…" autocomplete="off">
     <div id="clips-filters" class="clip-filters"></div>
     <div id="clips-body"></div>
   </div>

@@ -2015,6 +2015,17 @@ function findMark(mid, id = bookId) {
 }
 const isClip = m => m.start !== null && m.start !== undefined;   // вырезка = пометка с фрагментом
 
+/* Три полки одной сущности (хозяин 13.12.2026, №110: «Слова · Заметки · Вопросы»).
+   Данные не делятся — делится показ: слово = пометка с тегом «мои слова» (карточка слова),
+   вопрос = отправленная автору (или уже с ответом), заметка — всё остальное, «для себя». */
+const WORD_TAG = 'мои слова';
+const isWordMark = m => (m.tags || []).includes(WORD_TAG);
+function shelfOf(bid, m) {
+  if (isWordMark(m)) return 'words';
+  if (m.shared || replyOf(bid, m.id)) return 'questions';
+  return 'notes';
+}
+
 /* Все пометки всех книг одним списком — основа раздела «Вырезки». Записи не копируются:
    возвращаются ссылки на те же объекты, чтобы правка из любого места меняла оригинал. */
 function allMarks() {
@@ -2161,7 +2172,10 @@ function applyMarks() {
     const pairEl = pairAt(m.chapter, m.sector);
     const member = pairEl && pairEl.querySelector(`.member.lang-${m.lang}`);
     if (!member) continue;
-    const cls = 'hl hl-' + (m.color || DEFAULT_COLOR) + (m.note ? ' has-note' : '');
+    // сохранённое слово — тонкий пунктир, а не заливка: слов на странице много,
+    // и синие плашки забивали бы и текст, и настоящие выделения
+    const cls = isWordMark(m) ? 'hl hl-word'
+      : 'hl hl-' + (m.color || DEFAULT_COLOR) + (m.note ? ' has-note' : '');
     highlightRange(member, m.start, m.end, cls, { mark: m.id });
   }
 }
@@ -2496,17 +2510,41 @@ function markRow(m, bid, { compact = false } = {}) {
     go.appendChild(плашка);
   }
 
-  if (m.text) {
-    const quote = document.createElement('span');
-    quote.className = 'mark-quote';
-    quote.textContent = compact ? m.text.slice(0, 160) : m.text;
-    go.appendChild(quote);
-  }
-  if (m.note) {
-    const note = document.createElement('span');
-    note.className = 'bm-note';
-    note.textContent = m.note;
-    go.appendChild(note);
+  if (isWordMark(m)) {
+    // слово: «слово — перевод», под ним предложение, откуда оно (и его перевод, если есть)
+    li.classList.add('is-word');
+    const w = document.createElement('span');
+    w.className = 'word-head';
+    const b = document.createElement('b');
+    b.textContent = m.text || '';
+    w.appendChild(b);
+    if (m.note) w.append(' — ' + m.note);
+    go.appendChild(w);
+    if (m.ctx && !compact) {
+      const c = document.createElement('span');
+      c.className = 'word-ctx';
+      c.textContent = m.ctx;
+      go.appendChild(c);
+      if (m.ctxTr) {
+        const t = document.createElement('span');
+        t.className = 'word-ctx-tr';
+        t.textContent = m.ctxTr;
+        go.appendChild(t);
+      }
+    }
+  } else {
+    if (m.text) {
+      const quote = document.createElement('span');
+      quote.className = 'mark-quote';
+      quote.textContent = compact ? m.text.slice(0, 160) : m.text;
+      go.appendChild(quote);
+    }
+    if (m.note) {
+      const note = document.createElement('span');
+      note.className = 'bm-note';
+      note.textContent = m.note;
+      go.appendChild(note);
+    }
   }
   const ответ = replyOf(bid, m.id);
   if (m.shared || ответ) {
@@ -2514,13 +2552,14 @@ function markRow(m, bid, { compact = false } = {}) {
     s.className = 'mark-sent' + (ответ ? (ответ.status === 'rejected' ? ' is-no' : ' is-yes') : '');
     s.textContent = ответ
       ? 'Ответ автора: ' + (ответ.status === 'rejected' ? 'не принято' : 'принято') + (ответ.reply ? ' — ' + ответ.reply : '')
-      : 'отправлено автору';
+      : 'отправлено автору · ждёт ответа';
     go.appendChild(s);
   }
-  if ((m.tags || []).length) {
+  const tagList = (m.tags || []).filter(t => t !== WORD_TAG);   // у слова его полка и так видна
+  if (tagList.length) {
     const tags = document.createElement('span');
     tags.className = 'mark-tags';
-    for (const t of m.tags) {
+    for (const t of tagList) {
       const s = document.createElement('span');
       s.className = 'mark-tag';
       s.textContent = t;
@@ -2528,7 +2567,9 @@ function markRow(m, bid, { compact = false } = {}) {
     }
     go.appendChild(tags);
   }
-  go.addEventListener('click', () => {
+  go.addEventListener('click', async () => {
+    // переход из окна «Мои пометки» — окно закрыть, иначе место открывалось у него под низом
+    if (!$('#clips').hidden) { $('#clips').hidden = true; consumeOverlayMark(); await settleBack(); }
     if (bid === bookId) gotoSector(m.sector, m.chapter);
     else {
       // непубличные книги подгружаются следом за полкой — в первые секунды записи может не быть
@@ -3857,7 +3898,7 @@ bindClick('#gl-pop-save', () => {
   const btn = $('#gl-pop-save');
   btn.disabled = true;
   btn.textContent = 'Сохранено';
-  toast('Слово сохранено: «Вырезки», тег «мои слова»');
+  toast('Слово сохранено — оно в ✂ › «Слова»');
 });
 /* Закрытие (хозяин 06.12.2026: «кнопка закрыть часто внизу, далеко пальцем тянуться»):
    касание мимо карточки или по её тексту и пустому месту. Кнопки внутри работают как кнопки,
@@ -4761,25 +4802,33 @@ if ($('#mt-model')) {
  * собирается из разных книг, и держать её запертой в одной — значит не дать её собрать.
  * Ничего своего этот раздел не хранит: он рисует те же объекты пометок, что и книга.
  */
-const clipsUI = { tab: 'all', book: '', tag: '', color: '', q: '', coll: null };
+const clipsUI = { tab: 'notes', book: '', tag: '', color: '', q: '', coll: null };
+const CLIP_TABS = ['words', 'notes', 'questions', 'colls'];
 
-function openClips() {
+function openClips(tab) {
+  hideClipsMenu();
   $('#settings').hidden = true;
   clipsUI.coll = null;
-  clipsUI.tab = 'all';
+  clipsUI.tab = CLIP_TABS.includes(tab) ? tab : 'notes';
+  clipsUI.book = clipsUI.tag = clipsUI.color = clipsUI.q = '';
+  if ($('#clips-q')) $('#clips-q').value = '';
   // показать ПЕРЕД отрисовкой: renderClips ничего не делает, пока панель скрыта
   // (эта же проверка бережёт от лишней работы при правке пометки из книги)
   openOverlay($('#clips'));
   renderClips();
+  // редактор ли вошедший — узнаём один раз; ответ меняет полку «Вопросы»
+  if (editorKnown === null && backendReady() && signedInNow())
+    isNoteEditor().then(да => { if (да && clipsUI.tab === 'questions') renderClips(); });
 }
 
 function clipMatches(bid, m) {
+  if (shelfOf(bid, m) !== clipsUI.tab) return false;
   if (clipsUI.book && bid !== clipsUI.book) return false;
   if (clipsUI.tag && !(m.tags || []).includes(clipsUI.tag)) return false;
   if (clipsUI.color && (m.color || '') !== clipsUI.color) return false;
   if (clipsUI.q) {
     const q = clipsUI.q.toLowerCase();
-    if (!((m.text || '') + ' ' + (m.note || '')).toLowerCase().includes(q)) return false;
+    if (!((m.text || '') + ' ' + (m.note || '') + ' ' + (m.ctx || '')).toLowerCase().includes(q)) return false;
   }
   return true;
 }
@@ -4788,27 +4837,49 @@ function renderClips() {
   const box = $('#clips-body');
   if (!box || $('#clips').hidden) return;
   box.innerHTML = '';
-  $('#clips-tab-all').classList.toggle('on', clipsUI.tab === 'all');
-  $('#clips-tab-colls').classList.toggle('on', clipsUI.tab === 'colls');
-  $('#clips-filters').hidden = clipsUI.tab !== 'all';
+  const counts = shelfCounts();
+  for (const t of CLIP_TABS) {
+    const b = $('#clips-tab-' + t);
+    b.classList.toggle('on', clipsUI.tab === t);
+    b.querySelector('.tab-n').textContent = counts[t] ? String(counts[t]) : '';
+  }
+  const listTab = clipsUI.tab !== 'colls';
+  $('#clips-filters').hidden = !listTab;
+  $('#clips-q').hidden = !listTab;
+  $('#clips-q').placeholder = clipsUI.tab === 'words' ? 'Искать слово, перевод, предложение…'
+    : clipsUI.tab === 'questions' ? 'Искать в вопросах…' : 'Искать в заметках…';
 
   if (clipsUI.tab === 'colls') return renderCollectionsList(box);
   renderClipFilters();
+
+  // хозяину (редактору) свои вопросы задавать некому — полка ведёт к вопросам читателей
+  if (clipsUI.tab === 'questions' && editorKnown) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip clips-inbox';
+    icoLabel(b, 'mail', 'Вопросы читателей ›');
+    b.addEventListener('click', () => { $('#clips').hidden = true; openInbox(); });
+    box.appendChild(b);
+  }
 
   const rows = allMarks()
     .filter(x => clipMatches(x.book, x.mark))
     .sort((a, b) => (b.mark.ts || 0) - (a.mark.ts || 0));
 
-  $('#clips-count').textContent = rows.length
-    ? `${rows.length} ${plural(rows.length, 'пометка', 'пометки', 'пометок')}`
-    : '';
+  const n = rows.length;
+  $('#clips-count').textContent = !n ? ''
+    : clipsUI.tab === 'words' ? `${n} ${plural(n, 'слово', 'слова', 'слов')}`
+    : clipsUI.tab === 'questions' ? `${n} ${plural(n, 'вопрос', 'вопроса', 'вопросов')}`
+    : `${n} ${plural(n, 'заметка', 'заметки', 'заметок')}`;
 
-  if (!rows.length) {
+  if (!n) {
     const p = document.createElement('p');
     p.className = 'clips-empty';
-    p.textContent = allMarks().length
-      ? 'Под фильтр ничего не попало.'
-      : 'Пока пусто. Выделите фрагмент в книге — и он появится здесь.';
+    p.textContent = counts[clipsUI.tab] ? 'Под фильтр ничего не попало.'
+      : clipsUI.tab === 'words' ? 'Слов пока нет. В книге с подстрочником коснитесь слова и нажмите «В мои слова».'
+      : clipsUI.tab === 'questions' ? (editorKnown ? 'Своих вопросов нет — вы автор. Вопросы читателей — по кнопке выше.'
+        : 'Вопросов автору пока нет. Выделите фрагмент, напишите заметку и поставьте галочку «Отправить автору».')
+      : 'Пока пусто. Выделите фрагмент в книге и запишите мысль — она появится здесь.';
     box.appendChild(p);
     return;
   }
@@ -4818,16 +4889,25 @@ function renderClips() {
   box.appendChild(ul);
 }
 
-// строка фильтров: книга, тег, цвет. Показываем только реально встречающиеся значения
+// сколько пометок на каждой полке (для вкладок и выпадашки ✂)
+function shelfCounts() {
+  const c = { words: 0, notes: 0, questions: 0, colls: (settings.collections || []).length };
+  for (const { book: bid, mark } of allMarks()) c[shelfOf(bid, mark)]++;
+  return c;
+}
+
+// строка фильтров: книга, тег, цвет. Показываем только значения, встречающиеся на этой полке
 function renderClipFilters() {
   const box = $('#clips-filters');
   box.innerHTML = '';
 
-  const bookIds = [...new Set(allMarks().map(x => x.book))];
-  box.appendChild(selectFilter('Откуда', bookIds.map(id => [id, bookTitleById(id)]), clipsUI.book, v => { clipsUI.book = v; renderClips(); }));
-  const tags = allTags();
+  const here = allMarks().filter(x => shelfOf(x.book, x.mark) === clipsUI.tab);
+  const bookIds = [...new Set(here.map(x => x.book))];
+  if (bookIds.length > 1 || clipsUI.book)
+    box.appendChild(selectFilter('Откуда', bookIds.map(id => [id, bookTitleById(id)]), clipsUI.book, v => { clipsUI.book = v; renderClips(); }));
+  const tags = [...new Set(here.flatMap(x => x.mark.tags || []))].filter(t => t !== WORD_TAG).sort((a, b) => a.localeCompare(b, 'ru'));
   if (tags.length) box.appendChild(selectFilter('Тег', tags.map(t => [t, t]), clipsUI.tag, v => { clipsUI.tag = v; renderClips(); }));
-  const colors = [...new Set(allMarks().map(x => x.mark.color).filter(Boolean))];
+  const colors = clipsUI.tab === 'words' ? [] : [...new Set(here.map(x => x.mark.color).filter(Boolean))];
   if (colors.length) {
     const names = new Map(MARK_COLORS.map(c => [c.id, c.name]));
     box.appendChild(selectFilter('Цвет', colors.map(c => [c, names.get(c) || c]), clipsUI.color, v => { clipsUI.color = v; renderClips(); }));
@@ -4986,10 +5066,48 @@ function copyCollection(c) {
   else toast('Буфер обмена недоступен');
 }
 
-bindClick('#clips-tab-all', () => { clipsUI.tab = 'all'; clipsUI.coll = null; renderClips(); });
-bindClick('#clips-tab-colls', () => { clipsUI.tab = 'colls'; renderClips(); });
+for (const t of CLIP_TABS) bindClick('#clips-tab-' + t, () => {
+  if (clipsUI.tab !== t) clipsUI.book = clipsUI.tag = clipsUI.color = '';   // у полок разные значения фильтров
+  clipsUI.tab = t; clipsUI.coll = null; renderClips();
+});
 if ($('#clips-q')) $('#clips-q').addEventListener('input', e => { clipsUI.q = e.target.value.trim(); renderClips(); });
-bindClick('#btn-clips', openClips);
+
+/* ✂ в шапке — выпадашка «Слова · Заметки · Вопросы · Сборники» (хозяин 13.12.2026: четыре
+   кнопки в шапку не влезут). Каждая открывает то же окно сразу на своей полке. */
+function showClipsMenu() {
+  const menu = $('#clips-menu'), btn = $('#btn-clips');
+  const c = shelfCounts();
+  menu.querySelectorAll('[data-tab]').forEach(b => {
+    b.querySelector('.tab-n').textContent = c[b.dataset.tab] ? String(c[b.dataset.tab]) : '';
+  });
+  menu.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+  const r = btn.getBoundingClientRect();
+  menu.style.top = Math.round(r.bottom + 4) + 'px';
+  menu.style.left = Math.round(Math.max(6, Math.min(window.innerWidth - menu.offsetWidth - 6, r.left + r.width / 2 - menu.offsetWidth / 2))) + 'px';
+  const first = menu.querySelector('button');
+  if (first) first.focus({ preventScroll: true });
+}
+function hideClipsMenu() {
+  const menu = $('#clips-menu');
+  if (!menu || menu.hidden) return false;
+  menu.hidden = true;
+  $('#btn-clips').setAttribute('aria-expanded', 'false');
+  return true;
+}
+bindClick('#btn-clips', () => { if (!hideClipsMenu()) showClipsMenu(); });
+if ($('#clips-menu')) {
+  $('#clips-menu').addEventListener('click', e => {
+    const b = e.target.closest('[data-tab]');
+    if (b) openClips(b.dataset.tab);
+  });
+  // тап мимо меню закрывает его; по самой ✂ — её обработчик (иначе меню закрылось бы и тут же открылось)
+  document.addEventListener('pointerdown', e => {
+    if (e.target.closest('#clips-menu, #btn-clips')) return;
+    hideClipsMenu();
+  }, true);
+  window.addEventListener('resize', hideClipsMenu);
+}
 bindClick('#mark-save', saveMarkEditor);
 bindClick('#mark-delete', () => {
   if (!editingMark) return;
@@ -5921,7 +6039,7 @@ $('#page-form').addEventListener('submit', e => {
 /* ===== клавиатура: стрелки — главы, Esc — закрыть ===== */
 function anyPopupOpen() {
   return [...document.querySelectorAll('.overlay')].some(o => !o.hidden) || !$('#comic').hidden || !$('#razbor').hidden || !$('#term-pop').hidden ||
-    !$('#img-overlay').hidden || !$('#page-popover').hidden;
+    !$('#img-overlay').hidden || !$('#page-popover').hidden || !$('#clips-menu').hidden;
 }
 function closeTopPopup() {
   if ($('#gl-pop') && !$('#gl-pop').hidden) { closeGlossPop(); return true; }
@@ -5930,6 +6048,7 @@ function closeTopPopup() {
   if (!$('#comic').hidden) { closeComic(false); return true; }
   if (!$('#img-overlay').hidden) { $('#img-overlay').hidden = true; return true; }
   if (!$('#page-popover').hidden) { $('#page-popover').hidden = true; return true; }
+  if (hideClipsMenu()) return true;
   let closed = false;
   document.querySelectorAll('.overlay').forEach(ov => { if (!ov.hidden) { ov.hidden = true; closed = true; } });
   return closed;
@@ -9687,6 +9806,11 @@ function renderMarkShare(bid, m) {
   hint.innerHTML = '';
   const signed = signedInNow();
   box.disabled = !signed;
+  // автору (редактору) отправлять самому себе нечего: его пометки — «для себя»,
+  // а вопросы читателей он видит в «Вопросах читателей» (№110, 13.12.2026)
+  if (signed && editorKnown === true && !m.shared) { row.hidden = true; $('#mark-reply').hidden = true; return; }
+  if (signed && editorKnown === null && backendReady())
+    isNoteEditor().then(да => { if (да && !m.shared) row.hidden = true; });
   if (!signed) {
     hint.append('Чтобы отправить автору, войдите в аккаунт. ');
     if (backendReady()) {
@@ -9758,7 +9882,7 @@ function googleSignIn() {
   catch (err) { toast('Вход недоступен: ' + err.message); }
 }
 
-/* ===== «Заметки читателей» — входящие для редактора (хозяина) ===== */
+/* ===== «Вопросы читателей» (до 13.12.2026 — «Заметки читателей») — входящие для редактора (хозяина) ===== */
 let inboxRows = [];
 let inboxUI = { only: 'new', book: '' };
 let editorKnown = null;   // null — не спрашивали; true/false — ответ базы
